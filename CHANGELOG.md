@@ -5,6 +5,10 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ## [Unreleased]
 
+### Changed
+
+- **Resumed sessions are no longer briefed again.** The SessionStart hook now exits at once when Claude Code resumes a session, since the briefing is already in its restored transcript. Startup, `/clear` and compaction still brief. Forked sessions are skipped too.
+
 ## [0.3.9] - 2026-11-27
 
 ### Fixed
