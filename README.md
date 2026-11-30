@@ -57,7 +57,7 @@ Download the `.dmg` from [Releases](https://github.com/aouicher/graphmind/releas
 curl -fsSL https://raw.githubusercontent.com/aouicher/graphmind/main/scripts/install.sh | bash
 ```
 
-The script checks the binary against the release's `SHA256SUMS` before installing it. Then run `graphmind setup` once to configure Claude Code, hooks, and skill.
+The script downloads over https only and checks the binary against the release's `SHA256SUMS` before installing it (a guard against a corrupted or swapped download, not against a compromised release). Then run `graphmind setup` once to configure Claude Code, hooks, and skill.
 
 ### Homebrew (macOS/Linux)
 
