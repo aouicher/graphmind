@@ -31,4 +31,5 @@ which = "6"
 rusqlite = { version = "0.32", features = ["bundled"] }
 
 [dev-dependencies]
+ring = "0.17"
 tempfile = "3"

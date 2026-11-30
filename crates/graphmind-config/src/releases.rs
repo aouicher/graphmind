@@ -41,7 +41,10 @@ pub fn download_verified_asset(release_url: &str, asset: &str, dest: &Path, extr
     download_checked_asset(release_url, asset, dest, extra_curl_args, public_key.as_ref())
 }
 
-fn download_checked_asset(
+/// [`download_verified_asset`] with the public key given by the caller instead of the release
+/// key built into graphmind: `None` skips the signature check. Production downloads go through
+/// [`download_verified_asset`]; this lets tests check a release they sign with a throwaway key.
+pub fn download_checked_asset(
     release_url: &str,
     asset: &str,
     dest: &Path,
