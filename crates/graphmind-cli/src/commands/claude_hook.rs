@@ -179,6 +179,18 @@ if [ ${#PROMPT} -lt 10 ]; then exit 0; fi
 # Check if we're in a graphmind-registered project
 graphmind which &>/dev/null || exit 0
 
+# Optional prompt guard: if ~/.graphmind/prompt-guard exists, this hook skips the prompt unless the guard
+# exits 0 and prints nothing, or one JSON object that is neither {"decision":"block"} nor {"continue":false}.
+# Claude Code runs UserPromptSubmit hooks in parallel, so a guard's block does not stop this hook by itself.
+GUARD="$HOME/.graphmind/prompt-guard"
+if [ -e "$GUARD" ] || [ -L "$GUARD" ]; then
+  [ -x "$GUARD" ] || exit 0
+  GUARD_OUT=$(printf '%s\n' "$INPUT" | "$GUARD" 2>/dev/null) || exit 0
+  if [ -n "$GUARD_OUT" ]; then
+    printf '%s' "$GUARD_OUT" | jq -es 'length == 1 and (.[0] | type == "object") and (.[0].decision != "block") and (.[0].continue != false)' >/dev/null 2>&1 || exit 0
+  fi
+fi
+
 MAX_CHARS=9000
 NL=$'\n'
 # The 8-character id a listing line starts with (after an optional ★). Spelled out for awks
