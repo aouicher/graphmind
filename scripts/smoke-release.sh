@@ -6,7 +6,8 @@
 #
 # Usage: scripts/smoke-release.sh [VERSION] [PREVIOUS]
 #   VERSION   tag to test (default: the latest release)
-#   PREVIOUS  tag to upgrade from (default: the release before VERSION)
+#   PREVIOUS  tag to upgrade from (default: the release before VERSION); 0.3.11 or later,
+#             because install.sh needs the release's SHA256SUMS
 # Env: KEEP=1 keeps the sandbox for inspection.
 # Needs: gh (authenticated), git, jq, curl. Docker (running) adds a Linux run.
 set -uo pipefail
