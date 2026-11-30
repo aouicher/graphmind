@@ -76,9 +76,9 @@ fn tmp_download_path(bin_path: &Path) -> PathBuf {
     ))
 }
 
-/// Downloads `url` next to `bin_path` with curl (plus `extra_curl_args`), signs it on macOS,
-/// checks that it runs, then moves it into place. The download is removed on every failure, so no partial binary is
-/// left in a folder on PATH.
+/// Downloads `url` next to `bin_path` with curl (plus `extra_curl_args`), signs it on macOS, checks
+/// that it runs, then moves it into place. The download is removed on every failure, so no partial
+/// binary is left in a folder on PATH.
 fn download_cli(url: &str, bin_path: &Path, extra_curl_args: &[&str]) -> Result<(), String> {
     let tmp_path = tmp_download_path(bin_path);
     let result = (|| {
@@ -100,8 +100,11 @@ fn download_cli(url: &str, bin_path: &Path, extra_curl_args: &[&str]) -> Result<
         // Re-sign on macOS to avoid Gatekeeper issues; best effort, the binary may run unsigned
         #[cfg(target_os = "macos")]
         {
+            // The identifier is the final file name, not the temp file's
+            let identifier = bin_path.file_name().unwrap_or(std::ffi::OsStr::new("graphmind"));
             std::process::Command::new("codesign")
-                .args(["-s", "-"])
+                .args(["-s", "-", "-i"])
+                .arg(identifier)
                 .arg(&tmp_path)
                 .output()
                 .ok();

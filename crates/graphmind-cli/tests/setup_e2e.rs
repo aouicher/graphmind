@@ -92,9 +92,8 @@ fn setup_shell_path_removes_dead_legacy_line_from_bash_profile() {
     });
 }
 
-/// Coverage of the desktop flow: the app puts graphmind in `~/.local/bin` and runs its setup from
-/// there, graphmind not on PATH. Setup adds `~/.local/bin` (not `~/.graphmind/bin`) to .zshenv
-/// once, and removes a dead `~/.graphmind/bin` line from .zshrc.
+/// Setup run from `~/.local/bin` with graphmind not on PATH: it adds `~/.local/bin` (not
+/// `~/.graphmind/bin`) to .zshenv once, and removes a dead `~/.graphmind/bin` line from .zshrc.
 #[cfg(unix)]
 #[test]
 fn setup_puts_local_bin_on_path_for_a_desktop_install() {
