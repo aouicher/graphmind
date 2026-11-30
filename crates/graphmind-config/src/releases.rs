@@ -51,15 +51,12 @@ fn download_checked_asset(
     let sums = fetch(&format!("{release_url}/SHA256SUMS"), extra_curl_args)?;
     if let Some(public_key) = public_key {
         let sig_url = format!("{release_url}/SHA256SUMS.sig");
-        let signature =
-            fetch(&sig_url, extra_curl_args).map_err(|_| format!("The release's SHA256SUMS.sig is missing ({sig_url})"))?;
+        let signature = fetch(&sig_url, extra_curl_args).map_err(|e| format!("Could not download SHA256SUMS.sig: {e}"))?;
         verify_sums_signature(public_key, &sums, &signature)?;
     }
 
     let asset_url = format!("{release_url}/{asset}");
-    let status = Command::new("curl")
-        .arg("-fsSL")
-        .args(extra_curl_args)
+    let status = curl(extra_curl_args)
         .arg("-o")
         .arg(dest)
         .arg(&asset_url)
@@ -78,11 +75,16 @@ fn download_checked_asset(
     }
 }
 
+/// A curl command that fails on HTTP errors and follows redirects, with `extra_curl_args`.
+fn curl(extra_curl_args: &[&str]) -> Command {
+    let mut command = Command::new("curl");
+    command.arg("-fsSL").args(extra_curl_args);
+    command
+}
+
 /// The body of `url`, downloaded with curl (plus `extra_curl_args`).
 fn fetch(url: &str, extra_curl_args: &[&str]) -> Result<Vec<u8>, String> {
-    let output = Command::new("curl")
-        .arg("-fsSL")
-        .args(extra_curl_args)
+    let output = curl(extra_curl_args)
         .arg(url)
         .output()
         .map_err(|e| format!("Download failed: {e}"))?;
@@ -348,6 +350,11 @@ mod tests {
     }
 
     #[test]
+    fn the_shipped_public_key_is_unset_or_valid() {
+        assert!(parse_public_key(RELEASE_PUBLIC_KEY_HEX).is_ok());
+    }
+
+    #[test]
     fn the_public_key_is_unset_when_empty_and_refused_unless_32_bytes_of_hex() {
         assert_eq!(parse_public_key(""), Ok(None));
         let hex = "00ff".repeat(16);
@@ -392,7 +399,7 @@ mod tests {
 
             let err = download_checked_asset(&url, ASSET, &dest, &[], Some(&public_key)).unwrap_err();
             let expected = match signer {
-                None => format!("The release's SHA256SUMS.sig is missing ({url}/SHA256SUMS.sig)"),
+                None => format!("Could not download SHA256SUMS.sig: Failed to download {url}/SHA256SUMS.sig"),
                 Some(_) => "The release's SHA256SUMS signature is invalid".to_string(),
             };
             assert_eq!(err, expected);

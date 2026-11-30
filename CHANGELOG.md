@@ -8,7 +8,7 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 ### Changed
 
 - **The instruction block `graphmind setup` writes to `~/.claude/CLAUDE.md` asks for `--priority` only on the few facts every session needs.** It said to use it for "critical always-needed facts", while the hooks, the MCP server and the `/gm-memory` skill already asked for the few: every priority fact is injected into every session, so each extra one crowds out the others.
-- **Releases can ship `SHA256SUMS.sig`, an Ed25519 signature of `SHA256SUMS`.** Once the project's public key is set in graphmind, the desktop app and `graphmind update` refuse a `SHA256SUMS` that isn't signed by it. Until then, the signature is not checked. Check a release by hand: see `scripts/release-key.md`.
+- **Releases can ship `SHA256SUMS.sig`, an Ed25519 signature of `SHA256SUMS`.** Once the project's public key is set in graphmind (`RELEASE_PUBLIC_KEY_HEX` in `crates/graphmind-config/src/releases.rs`, published there once signing is enabled), the desktop app and `graphmind update` refuse a `SHA256SUMS` that isn't signed by it. Until then, the signature is not checked. The release CI fails rather than publish unsigned once the key is set, and verifies the signature before uploading. The signature binds no version, so an old signed release can be replayed (rollback is not prevented); rotating the key needs a reinstall for old versions; `install.sh` and the `curl | bash` path do not check it. `scripts/smoke-release.sh` only checks the `.sig` is 64 bytes. Check a release by hand: see `scripts/release-key.md`.
 
 ### Upgrading
 
