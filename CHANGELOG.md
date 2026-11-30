@@ -15,6 +15,8 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ### Fixed
 
+- **`gm_file` pages large files.** It returns pages of about 10k tokens and ends a partial page with how to continue. The new `offset`, `limit` and `column` parameters read any range; `offset` is 1-based.
+- MCP results cut to size no longer panic when the cut falls inside a multi-byte character.
 - **`graphmind build --watch` works for a project inside a `tmp`, `build`, `out`, `log` or `env` folder.** The excluded-folder check ran on the absolute path, so a project under `/tmp`, `~/build` or the like never rebuilt on any edit. Only the folders inside the project count now: `node_modules`, `.git` or `src/tmp` there are still ignored, and a file merely named `build` isn't.
 - MCP entries point at a graphmind that exists when it's installed in `~/.local/bin` or Homebrew's folder and the process doesn't have that folder on PATH, as in the desktop app started from the Finder. Thanks @KennethWKZ.
 
