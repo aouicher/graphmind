@@ -453,3 +453,154 @@ fn incremental_build_updates_stats() {
         stats_after.symbols
     );
 }
+
+// ── Skipped files ─────────────────────────────────────────────────
+
+/// A throwaway project with its own db, hash cache and builder.
+struct Scratch {
+    _tmp: tempfile::TempDir,
+    project: std::path::PathBuf,
+    cache_dir: std::path::PathBuf,
+    builder: GraphBuilder,
+}
+
+impl Scratch {
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("project");
+        std::fs::create_dir_all(project.join("src")).unwrap();
+        let cache_dir = tmp.path().join("cache");
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        let db_path = tmp.path().join("test.db");
+        let builder = GraphBuilder::new(db_path.to_str().unwrap(), cache_dir.to_str().unwrap());
+        Scratch { _tmp: tmp, project, cache_dir, builder }
+    }
+
+    fn write(&self, rel: &str, content: impl AsRef<[u8]>) {
+        let path = self.project.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+
+    fn build(&mut self, full: bool) -> graphmind_db::builder::BuildResult {
+        let root = self.project.to_str().unwrap().to_string();
+        self.builder.build(&root, &BuildOptions { full, ..Default::default() })
+    }
+
+    /// Rows `sql` counts for `file` (the query takes the path as `?1`).
+    fn count(&self, sql: &str, file: &str) -> i64 {
+        self.builder.database().query_row(sql, [file], |r| r.get(0)).unwrap()
+    }
+
+    fn hashes(&self) -> String {
+        std::fs::read_to_string(self.cache_dir.join("hashes.json")).unwrap()
+    }
+}
+
+const SYMBOLS: &str = "SELECT COUNT(*) FROM symbols WHERE file = ?1";
+const FILES: &str = "SELECT COUNT(*) FROM files WHERE path = ?1";
+const EDGES_IN: &str = "SELECT COUNT(*) FROM edges WHERE to_id IN (SELECT id FROM symbols WHERE file = ?1)";
+
+/// A file indexed before it was minified keeps nothing in the graph once the minified-file check
+/// skips it: no symbols, edges, file row or hash-cache entry, counted as deleted once.
+#[test]
+fn minified_file_drops_what_an_earlier_build_stored() {
+    let mut s = Scratch::new();
+    s.write("src/lib.ts", "export function helper(): number {\n  return 1;\n}\n");
+    s.write(
+        "src/app.ts",
+        "import { helper } from './lib';\n\nexport function main(): number {\n  return helper();\n}\n",
+    );
+
+    s.build(true);
+    assert_eq!(s.count(SYMBOLS, "src/lib.ts"), 1, "helper is indexed");
+    assert_eq!(s.count(FILES, "src/lib.ts"), 1);
+    assert!(s.count(EDGES_IN, "src/lib.ts") > 0, "main -> helper edge exists");
+
+    // The same file, minified: one line well over 500 characters.
+    s.write("src/lib.ts", "export function helper(){return 1};".repeat(200));
+
+    // An incremental build skips it and forgets it.
+    let result = s.build(false);
+    assert_eq!(result.skipped, 2, "lib.ts (minified) and app.ts (unchanged)");
+    assert_eq!(result.deleted, 1, "lib.ts's old records count as deleted");
+    assert_eq!(s.count(SYMBOLS, "src/lib.ts"), 0, "no stale symbols");
+    assert_eq!(s.count(FILES, "src/lib.ts"), 0, "no stale file row");
+    assert_eq!(s.count(EDGES_IN, "src/lib.ts"), 0, "no edges into the old symbols");
+    let hashes = s.hashes();
+    assert!(!hashes.contains("src/lib.ts"), "hash cache forgets it: {hashes}");
+    assert!(hashes.contains("src/app.ts"), "other files stay cached");
+
+    // Later builds, full or not, still skip it but have nothing left to delete.
+    for full in [false, true] {
+        let again = s.build(full);
+        assert_eq!(again.deleted, 0, "nothing to delete the second time (full = {full})");
+        assert_eq!(s.count(FILES, "src/lib.ts"), 0);
+    }
+}
+
+/// Markdown written one paragraph per line averages over 500 characters a line, like a minified
+/// file, but it's prose: the build indexes it. One over the size cap is still treated as minified.
+#[test]
+fn markdown_with_long_lines_is_indexed_unless_huge() {
+    let mut s = Scratch::new();
+    let paragraph = "The service reads the queue and writes the ledger. ".repeat(60);
+    let doc: String = ["Ingest", "Ledger", "Reports", "Alerts"]
+        .iter()
+        .map(|h| format!("## {h}\n\n{paragraph}\n\n"))
+        .collect();
+    assert!(doc.len() > 5000 && doc.len() / doc.lines().count() > 500, "the minified check would match it");
+    s.write("docs/architecture.md", &doc);
+    // A single 2.5 MB line of base64-like text: over the markdown exemption cap.
+    s.write("docs/blob.md", "QUJD".repeat(625_000));
+
+    let result = s.build(true);
+    assert_eq!(result.skipped, 1, "only the huge blob is skipped as minified");
+    let symbols = s.count(SYMBOLS, "docs/architecture.md");
+    assert!(symbols >= 4, "its headings are indexed, got {symbols}");
+    assert_eq!(s.count(FILES, "docs/blob.md"), 0, "the blob is not indexed");
+}
+
+/// The markdown exemption covers files up to exactly 2_000_000 bytes: that size is indexed, one
+/// byte more is checked for minification and skipped.
+#[test]
+fn markdown_exemption_cap_is_inclusive() {
+    let mut s = Scratch::new();
+    let line = |len: usize| format!("# Title {}", "a".repeat(len - "# Title ".len()));
+    s.write("docs/at_cap.md", line(2_000_000));
+    s.write("docs/over_cap.md", line(2_000_001));
+
+    let result = s.build(true);
+    assert_eq!(result.skipped, 1, "only the file over the cap is skipped");
+    assert_eq!(s.count(FILES, "docs/at_cap.md"), 1, "a file at the cap is indexed");
+    assert_eq!(s.count(FILES, "docs/over_cap.md"), 0, "a file one byte over is not");
+}
+
+/// A file that isn't UTF-8 counts as skipped and, when an earlier build indexed it, its symbols,
+/// file row and hash-cache entry go, counted as deleted once.
+#[test]
+fn non_utf8_file_is_skipped_and_forgotten() {
+    let mut s = Scratch::new();
+    s.write("src/ok.ts", "export function ok(): number {\n  return 1;\n}\n");
+    s.write("src/legacy.ts", "export function legacy(): string {\n  return 'cafe';\n}\n");
+
+    let first = s.build(true);
+    assert_eq!(first.files_processed, 2);
+    assert_eq!(s.count(SYMBOLS, "src/legacy.ts"), 1, "legacy is indexed while it is UTF-8");
+
+    // Saved again as Latin-1: 0xE9 is "é", which isn't valid UTF-8 on its own.
+    s.write("src/legacy.ts", b"export function legacy(): string {\n  return 'caf\xe9';\n}\n");
+
+    let result = s.build(true);
+    assert_eq!(result.files_processed, 1, "only ok.ts is parsed");
+    assert_eq!(result.skipped, 1, "legacy.ts counts as skipped");
+    assert_eq!(result.deleted, 1, "legacy.ts's old records count as deleted");
+    assert_eq!(s.count(SYMBOLS, "src/legacy.ts"), 0, "no stale symbols");
+    assert_eq!(s.count(FILES, "src/legacy.ts"), 0, "no stale file row");
+    let hashes = s.hashes();
+    assert!(!hashes.contains("src/legacy.ts"), "hash cache forgets it: {hashes}");
+
+    let again = s.build(false);
+    assert_eq!(again.skipped, 2, "legacy.ts (not UTF-8) and ok.ts (unchanged)");
+    assert_eq!(again.deleted, 0, "nothing left to delete");
+}
