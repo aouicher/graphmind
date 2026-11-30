@@ -5,8 +5,30 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ## [Unreleased]
 
+### Added
+
+- **Shell scripts without an extension are indexed.** A file with no extension whose first line is a `sh`, `bash`, `zsh`, `dash` or `ksh` shebang, directly or through `env`, is now indexed as bash: a repo's own CLI script, `bin/deploy` and the like. Before, only the extension (or a known name such as `Dockerfile`) decided, so such scripts were never in the graph. `graphmind build --watch` now rebuilds one when it changes and drops it when it's deleted. The next build picks existing scripts up.
+- **`graphmind build --watch` rebuilds when a `Dockerfile` changes.** A file known by name, not only by extension, now counts as a change worth a rebuild.
+- **An extensionless script that loses its `#!` line leaves the graph.** The next `build --watch` rebuild drops its symbols, edges and file entry, instead of keeping the stale ones.
+
+### Changed
+
+- **Resumed sessions are no longer briefed again.** The SessionStart hook now exits at once when Claude Code resumes a session, since the briefing is already in its restored transcript. Startup, `/clear` and compaction still brief. Forked sessions are skipped too.
+
 ### Fixed
 
+- **`graphmind build --watch` works for a project inside a `tmp`, `build`, `out`, `log` or `env` folder.** The excluded-folder check ran on the absolute path, so a project under `/tmp`, `~/build` or the like never rebuilt on any edit. Only the folders inside the project count now: `node_modules`, `.git` or `src/tmp` there are still ignored, and a file merely named `build` isn't.
+- **The prompt hook can skip prompts a guard of yours blocks.** If an executable exists at `~/.graphmind/prompt-guard`, the `UserPromptSubmit` hook passes it its input on stdin and skips the prompt, with no memories and no code search sent to the embedding provider, when the guard prints `{"decision":"block"}` or `{"continue":false}`, exits non-zero, prints something that isn't JSON, or isn't executable. Empty output allows the prompt. Without the file nothing changes. See "Claude Code search hook" in the README.
+- **`gm_file` pages large files.** It returns pages of about 10k tokens and ends a partial page with how to continue. The new `offset`, `limit` and `column` parameters read any range; `offset` is 1-based.
+- MCP results cut to size no longer panic when the cut falls inside a multi-byte character.
+- **`graphmind build --watch` works for a project inside a `tmp`, `build`, `out`, `log` or `env` folder.** The excluded-folder check ran on the absolute path, so a project under `/tmp`, `~/build` or the like never rebuilt on any edit. Only the folders inside the project count now: `node_modules`, `.git` or `src/tmp` there are still ignored, and a file merely named `build` isn't.
+- MCP entries point at a graphmind that exists when it's installed in `~/.local/bin` or Homebrew's folder and the process doesn't have that folder on PATH, as in the desktop app started from the Finder. Thanks @KennethWKZ.
+- **Minified files are named and leave nothing behind.** The build prints `Skipped <path>: minified (average line N bytes)` for each file it skips as minified (more than 5,000 characters, lines averaging over 500). A file indexed before it became minified, or before graphmind skipped such files, kept its old symbols and file record forever; the build now removes them the first time it skips the file and counts them as deleted once.
+- **Markdown isn't skipped as minified.** A document written one paragraph per line averages over 500 characters a line, like a minified file, and was left out of the graph. Markdown up to 2 MB is now always indexed; a larger one-line markdown file is still treated as minified.
+- **Files that aren't UTF-8 are named and forgotten.** A source file that can't be read as UTF-8 (a Latin-1 PHP file, say) was dropped without a word: it wasn't in the skipped count, and what an earlier build stored for it stayed. The build now prints `Skipped src/legacy.php: not UTF-8`, counts it as skipped and removes its earlier records.
+- **Files the parser refuses are named and forgotten.** If the parser can't handle a file, the build prints `Skipped <path>: <error>`, counts it as skipped and removes its earlier records, like a non-UTF-8 file; before, it kept its old symbols without their outgoing edges.
+- **Unreadable files keep their data.** A file that can't be read (permissions, I/O error) is skipped with a warning and keeps what the graph already has for it, like a folder that can't be read.
+- **When the skip line is printed.** For minified, non-UTF-8 and refused files, an incremental build prints the `Skipped` line only when it tried to remove the file's earlier records; `graphmind build --full` prints it every time. A file that is forgotten and later becomes valid again gets its incoming edges back at the next `graphmind build --full`.
 - The desktop app installs graphmind to `~/.local/bin`, like the install script, instead of `~/.graphmind/bin`. Thanks @KennethWKZ.
 - The desktop app installs graphmind only when it finds none; a graphmind it already finds (Homebrew's included) is left alone.
 - The desktop app no longer edits your shell profiles; `graphmind setup` puts the install folder on PATH.

@@ -244,6 +244,20 @@ Built-in intelligence:
 - **Cache deduplication** — identical searches within 3 minutes are skipped (0 tokens cost)
 - **Pattern extraction** — extracts meaningful search terms from grep, find, fd, rg commands and Agent prompts
 
+**Optional prompt guard.** Claude Code runs `UserPromptSubmit` hooks side by side, so a guard hook that blocks a prompt (secrets, names that must not leave the machine) doesn't stop the graphmind hook, and its code search sends the prompt's words to the embedding provider. To make the graphmind hook skip such prompts, put an executable at `~/.graphmind/prompt-guard` (consulted in graphmind-registered projects only):
+- It gets the hook's input (JSON) on stdin.
+- Printing `{"decision":"block"}` on stdout skips the prompt: no memories, no code search. Empty output allows it.
+- A non-zero exit, output that isn't valid JSON, `{"continue":false}`, or a file that isn't executable also skips the prompt.
+- Keep it fast: the hook's 30 s limit is the only timeout. Its stderr is discarded.
+- If the same script is also registered as your own `UserPromptSubmit` hook, it runs twice per prompt.
+
+```bash
+#!/bin/sh
+# ~/.graphmind/prompt-guard (chmod +x)
+grep -qiE 'BEGIN [A-Z ]*PRIVATE KEY|api[_-]?key' && echo '{"decision":"block"}'
+exit 0
+```
+
 #### Claude Code skill
 
 ```bash
@@ -642,7 +656,7 @@ graphmind exposes 27 tools via MCP (Model Context Protocol):
 | `gm_search` | Hybrid search (FTS + semantic + graph) |
 | `gm_listeners` | Find event listeners by event name |
 | `gm_outline` | Hierarchical file structure with qualified names |
-| `gm_file` | Raw source content of a file |
+| `gm_file` | Raw source content of a file, in pages of about 10k tokens (`offset`/`limit` for line ranges, `column` inside a very long line) |
 | `gm_who_calls_chain` | Transitive caller chain (BFS) |
 | `gm_dead_code` | Find symbols with no incoming edges |
 | `gm_export` | Export subgraph as Mermaid/DOT |

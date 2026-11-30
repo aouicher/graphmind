@@ -10,6 +10,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+/// Markdown larger than this is checked for minification like any other file: a huge one-line
+/// base64 blob in a `.md` is not prose.
+const MARKDOWN_MINIFIED_EXEMPT_MAX_BYTES: usize = 2_000_000;
+
+/// A file is minified when it is larger than `MINIFIED_MIN_BYTES` and its lines average more
+/// than `MINIFIED_AVG_LINE_BYTES`.
+const MINIFIED_MIN_BYTES: usize = 5000;
+const MINIFIED_AVG_LINE_BYTES: usize = 500;
+
 const LANGUAGE_MAP: &[(&str, &str)] = &[
     (".ts", "typescript"),
     (".tsx", "typescript"),
@@ -97,6 +106,50 @@ const DEFAULT_EXCLUDE: &[&str] = &[
 
 fn extension_to_language(ext: &str) -> Option<&'static str> {
     LANGUAGE_MAP.iter().find(|(e, _)| *e == ext).map(|(_, l)| *l)
+}
+
+/// The extension of a file name with its dot (`.ts`), or "" when it has none.
+fn dotted_extension(name: &str) -> String {
+    Path::new(name).extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default()
+}
+
+/// The language a file name alone gives: its extension, else the full name (`Dockerfile`).
+/// Extensionless scripts are decided by their `#!` line instead, see `script_language_of_file`.
+/// `build --watch` uses it too.
+pub fn language_by_name(name: &str) -> Option<&'static str> {
+    extension_to_language(&dotted_extension(name)).or_else(|| extension_to_language(name))
+}
+
+/// The language of a script named without an extension (`bin/deploy`), from its `#!` line:
+/// `#!/bin/sh`, `#!/bin/bash`, `#!/usr/bin/env bash`, `#!/usr/bin/env -S zsh -e`. Only shells
+/// the bash parser reads; any other interpreter, or no `#!`, gives None.
+fn shebang_language(first_line: &str) -> Option<&'static str> {
+    let mut words = first_line.strip_prefix("#!")?.split_whitespace();
+    let mut program = words.next()?;
+    if Path::new(program).file_name()? == "env" {
+        // env's own options (-S, -i) and VAR=value assignments come before the program.
+        program = words.find(|w| !w.starts_with('-') && !w.contains('='))?;
+    }
+    match Path::new(program).file_name()?.to_str()? {
+        "sh" | "bash" | "zsh" | "dash" | "ksh" => Some("bash"),
+        _ => None,
+    }
+}
+
+/// The language of the extensionless script at `path` from its first line, read from at most its
+/// first 256 bytes. None unless `path` itself is a regular file (a link or special file is never
+/// opened), or when it can't be read or names no known shell. `build --watch` uses it too.
+pub fn script_language_of_file(path: &Path) -> Option<&'static str> {
+    use std::io::Read;
+    if !fs::symlink_metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let mut head = Vec::with_capacity(256);
+    fs::File::open(path).ok()?.take(256).read_to_end(&mut head).ok()?;
+    let line = head.split(|b| *b == b'\n').next()?;
+    shebang_language(String::from_utf8_lossy(line).trim_end_matches('\r'))
 }
 
 #[derive(Debug, Clone)]
@@ -191,6 +244,50 @@ impl GraphBuilder {
         map
     }
 
+    /// Whether an earlier build stored anything for `file`: a file row or a hash-cache entry.
+    fn is_indexed(&self, file: &str) -> bool {
+        self.cache.contains(file)
+            || self
+                .db
+                .query_row("SELECT 1 FROM files WHERE path = ?1", params![file], |_| Ok(()))
+                .is_ok()
+    }
+
+    /// Removes everything stored for `file` in one transaction: its edges (both ways), symbols and
+    /// file row, then its hash-cache entry. On failure nothing is removed, the error is printed and
+    /// added to `errors`, and the result is false.
+    fn forget_file(&mut self, file: &str, errors: &mut Vec<String>) -> bool {
+        let result = self.db.unchecked_transaction().and_then(|tx| {
+            tx.execute(
+                "DELETE FROM edges WHERE from_id IN (SELECT id FROM symbols WHERE file = ?1) OR to_id IN (SELECT id FROM symbols WHERE file = ?1)",
+                params![file],
+            )?;
+            tx.execute("DELETE FROM symbols WHERE file = ?1", params![file])?;
+            tx.execute("DELETE FROM files WHERE path = ?1", params![file])?;
+            tx.commit()
+        });
+        if let Err(e) = result {
+            let msg = format!("error: failed to delete stale records for {}: {}", display_path(file), e);
+            eprintln!("{}", msg);
+            errors.push(msg);
+            return false;
+        }
+        self.cache.remove(file);
+        true
+    }
+
+    /// Reports a file the build skips and removes what an earlier build stored for it. Returns
+    /// whether its records were removed. The line is printed when removal was attempted (the file
+    /// was indexed, whether or not it succeeded) and on a full build.
+    fn skip_file(&mut self, rel_path: &str, why: &str, full_build: bool, errors: &mut Vec<String>) -> bool {
+        let forgetting = self.is_indexed(rel_path);
+        let removed = forgetting && self.forget_file(rel_path, errors);
+        if forgetting || full_build {
+            eprintln!("Skipped {}: {}", display_path(rel_path), why);
+        }
+        removed
+    }
+
     pub fn build(&mut self, project_path: &str, options: &BuildOptions) -> BuildResult {
         let start = std::time::Instant::now();
         // In only_files mode, restrict to the requested files only
@@ -240,31 +337,15 @@ impl GraphBuilder {
             // A folder the walk couldn't read hides its files, which are not gone: they stay in
             // the graph as they are.
             for dir in &unreadable {
-                eprintln!("warn: cannot read {dir}: its files stay in the graph as they were");
+                eprintln!("warn: cannot read {}: its files stay in the graph as they were", display_path(dir));
             }
             let under_unreadable = |path: &str| unreadable.iter().any(|dir| Path::new(path).starts_with(dir));
 
             for stale in &all_known {
-                if !current_paths.contains(stale) && !under_unreadable(stale) {
-                    if let Err(e) = self.db.execute(
-                        "DELETE FROM edges WHERE from_id IN (SELECT id FROM symbols WHERE file = ?1) OR to_id IN (SELECT id FROM symbols WHERE file = ?1)",
-                        params![stale],
-                    ) {
-                        let msg = format!("error: failed to delete stale edges for {}: {}", stale, e);
-                        eprintln!("{}", msg);
-                        errors.push(msg);
-                    }
-                    if let Err(e) = self.db.execute("DELETE FROM symbols WHERE file = ?1", params![stale]) {
-                        let msg = format!("error: failed to delete stale symbols for {}: {}", stale, e);
-                        eprintln!("{}", msg);
-                        errors.push(msg);
-                    }
-                    if let Err(e) = self.db.execute("DELETE FROM files WHERE path = ?1", params![stale]) {
-                        let msg = format!("error: failed to delete stale file record for {}: {}", stale, e);
-                        eprintln!("{}", msg);
-                        errors.push(msg);
-                    }
-                    self.cache.remove(stale);
+                if !current_paths.contains(stale)
+                    && !under_unreadable(stale)
+                    && self.forget_file(stale, &mut errors)
+                {
                     deleted += 1;
                 }
             }
@@ -290,17 +371,32 @@ impl GraphBuilder {
                 eprintln!("Parsing {}/{}...", idx + 1, files.len());
             }
 
-            let content = match fs::read_to_string(&file.read_path) {
-                Ok(c) => c,
-                Err(_) => continue,
-            };
-
             let rel_path = pathdiff(file.full_path.to_str().unwrap_or(""), project_path);
 
-            // Skip minified/bundled files: avg line > 500 chars with significant size
-            if content.len() > 5000 {
+            // Not UTF-8: skipped and forgotten. Unreadable (permissions, I/O): skipped, records kept.
+            let content = match fs::read_to_string(&file.read_path) {
+                Ok(c) => c,
+                Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                    deleted += usize::from(self.skip_file(&rel_path, "not UTF-8", options.full, &mut errors));
+                    skipped += 1;
+                    continue;
+                }
+                Err(e) => {
+                    eprintln!("warn: cannot read {}: {e}; its records stay in the graph as they were", display_path(&rel_path));
+                    skipped += 1;
+                    continue;
+                }
+            };
+
+            // Minified/bundled (see MINIFIED_MIN_BYTES and MINIFIED_AVG_LINE_BYTES): skipped and forgotten. Markdown up
+            // to MARKDOWN_MINIFIED_EXEMPT_MAX_BYTES is exempt: one line per paragraph is prose.
+            let exempt = file.language == "markdown" && content.len() <= MARKDOWN_MINIFIED_EXEMPT_MAX_BYTES;
+            if !exempt && content.len() > MINIFIED_MIN_BYTES {
                 let line_count = content.lines().count().max(1);
-                if content.len() / line_count > 500 {
+                let average = content.len() / line_count;
+                if average > MINIFIED_AVG_LINE_BYTES {
+                    let why = format!("minified (average line {average} bytes)");
+                    deleted += usize::from(self.skip_file(&rel_path, &why, options.full, &mut errors));
                     skipped += 1;
                     continue;
                 }
@@ -320,7 +416,7 @@ impl GraphBuilder {
                 "DELETE FROM edges WHERE from_id IN (SELECT id FROM symbols WHERE file = ?1)",
                 params![rel_path],
             ) {
-                eprintln!("warn: failed to clean edges for {}: {}", rel_path, e);
+                eprintln!("warn: failed to clean edges for {}: {}", display_path(&rel_path), e);
             }
             let mut existing_ids = self.existing_symbol_ids(&rel_path);
 
@@ -351,9 +447,14 @@ impl GraphBuilder {
                     }).collect(),
                 }
             } else {
+                // A file the parser refuses is skipped and forgotten, like a non-UTF-8 one.
                 match parse_single(file.full_path.to_str().unwrap_or(""), &content, &file.language) {
                     Ok(p) => p,
-                    Err(_) => continue,
+                    Err(e) => {
+                        deleted += usize::from(self.skip_file(&rel_path, &e, options.full, &mut errors));
+                        skipped += 1;
+                        continue;
+                    }
                 }
             };
 
@@ -366,7 +467,7 @@ impl GraphBuilder {
                 "INSERT OR REPLACE INTO files (path, language, hash, last_parsed) VALUES (?1, ?2, ?3, ?4)",
                 params![rel_path, file.language, "", now],
             ) {
-                eprintln!("warn: failed to insert file {}: {}", rel_path, e);
+                eprintln!("warn: failed to insert file {}: {}", display_path(&rel_path), e);
             }
 
             let lines: Vec<&str> = content.split('\n').collect();
@@ -399,7 +500,7 @@ impl GraphBuilder {
                     ),
                 };
                 if let Err(e) = written {
-                    eprintln!("warn: failed to insert symbol {} in {}: {}", sym.name, rel_path, e);
+                    eprintln!("warn: failed to insert symbol {} in {}: {}", sym.name, display_path(&rel_path), e);
                     continue;
                 }
                 total_symbols += 1;
@@ -408,7 +509,7 @@ impl GraphBuilder {
             // Symbols removed from the file (their incoming edges cascade away).
             for id in existing_ids.into_values().flatten() {
                 if let Err(e) = self.db.execute("DELETE FROM symbols WHERE id = ?1", params![id]) {
-                    eprintln!("warn: failed to delete removed symbol in {}: {}", rel_path, e);
+                    eprintln!("warn: failed to delete removed symbol in {}: {}", display_path(&rel_path), e);
                 }
             }
 
@@ -525,7 +626,7 @@ impl GraphBuilder {
                         "INSERT INTO edges (from_id, to_id, kind, file, confidence) VALUES (?1, ?2, ?3, ?4, ?5)",
                         params![caller_id, callee_id, cs.kind.as_str(), rel_path, confidence],
                     ) {
-                        eprintln!("warn: failed to insert call edge in {}: {}", rel_path, e);
+                        eprintln!("warn: failed to insert call edge in {}: {}", display_path(rel_path), e);
                     } else {
                         total_edges += 1;
                     }
@@ -569,7 +670,7 @@ impl GraphBuilder {
                             "INSERT INTO edges (from_id, to_id, kind, file) VALUES (?1, ?2, ?3, ?4)",
                             params![source_id, target_id, "imports", rel_path],
                         ) {
-                            eprintln!("warn: failed to insert import edge in {}: {}", rel_path, e);
+                            eprintln!("warn: failed to insert import edge in {}: {}", display_path(rel_path), e);
                         } else {
                             total_edges += 1;
                         }
@@ -667,16 +768,17 @@ impl GraphBuilder {
             if !is_link {
                 accepted.insert(entry.path().strip_prefix(&root).unwrap_or(entry.path()).to_path_buf());
             }
-            let name = entry.file_name().to_string_lossy().to_string();
-            let ext = Path::new(&name).extension()
-                .map(|e| format!(".{}", e.to_string_lossy()))
-                .unwrap_or_default();
-            let Some(language) = extension_to_language(&ext).or_else(|| extension_to_language(&name)) else {
-                continue;
-            };
             if only.is_some_and(|only| !only.contains(&pathdiff(entry.path().to_str().unwrap_or(""), project_path))) {
                 continue;
             }
+            let name = entry.file_name().to_string_lossy().to_string();
+            // A file with no extension and no known name may still be a script: read its `#!`
+            // line. A link's target is checked further down, before any read.
+            let Some(language) = language_by_name(&name).or_else(|| {
+                dotted_extension(&name).is_empty().then(|| script_language_of_file(entry.path())).flatten()
+            }) else {
+                continue;
+            };
             candidates.push((entry.into_path(), language, is_link));
         }
 
@@ -761,4 +863,63 @@ fn pathdiff(full_path: &str, base: &str) -> String {
     full.strip_prefix(base)
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|_| full_path.to_string())
+}
+
+/// Escapes the control characters of a path for a message: a file name can't forge terminal lines.
+fn display_path(path: &str) -> String {
+    path.chars().map(|c| if c.is_control() { c.escape_default().to_string() } else { c.to_string() }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every language a file extension maps to has a parser: a mapped language without one would
+    /// make the build skip each file of it ("Unsupported language"). Markdown has its own parser.
+    #[test]
+    fn every_mapped_language_has_a_parser() {
+        for (ext, language) in LANGUAGE_MAP.iter().filter(|(_, l)| *l != "markdown") {
+            assert!(
+                parse_single("probe", "", language).is_ok(),
+                "{ext} maps to {language}, which the parser doesn't support"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod shebang_tests {
+    use super::shebang_language;
+
+    #[test]
+    fn shell_shebangs_map_to_bash() {
+        for line in [
+            "#!/bin/sh",
+            "#!/bin/bash",
+            "#! /bin/bash -eu",
+            "#!/usr/bin/env bash",
+            "#!/usr/bin/env -S zsh -e",
+            "#!/usr/bin/env LC_ALL=C dash",
+            "#!/opt/homebrew/bin/ksh",
+        ] {
+            assert_eq!(shebang_language(line), Some("bash"), "{line}");
+        }
+    }
+
+    #[test]
+    fn other_first_lines_map_to_nothing() {
+        for line in [
+            "",
+            "echo hi",
+            "# a comment",
+            "#!",
+            "#!/usr/bin/env",
+            "#!/usr/bin/env -S",
+            "#!/usr/bin/env python3",
+            "#!/usr/bin/perl",
+            "#!/bin/bashful",
+        ] {
+            assert_eq!(shebang_language(line), None, "{line:?}");
+        }
+    }
 }
