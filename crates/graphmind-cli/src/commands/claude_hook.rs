@@ -86,6 +86,13 @@ if ! command -v graphmind &>/dev/null; then exit 0; fi
 
 INPUT=$(cat)
 
+# A resumed session already holds the briefing in its restored transcript, and its shown-state normally still
+# applies: running again only adds a duplicate. `fork` is not a documented SessionStart source (startup,
+# resume, clear, compact); it is skipped in case a client sends it. A missing source or unreadable input briefs.
+case "$(echo "$INPUT" | jq -r '.source // empty')" in
+  resume|fork) exit 0 ;;
+esac
+
 # Check if we're in a graphmind-registered project
 graphmind which &>/dev/null || exit 0
 
@@ -95,7 +102,9 @@ SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // empty' | tr -cd 'A-Za-z0-9_-'
 STATE_DIR="$STATE_ROOT/${SESSION_ID:-default}"
 # Drop state of sessions idle for more than 2 days
 find "$STATE_ROOT" -mindepth 2 -maxdepth 2 -type f -mtime +2 -delete 2>/dev/null
-find "$STATE_ROOT" -mindepth 1 -maxdepth 1 -type d -empty -delete 2>/dev/null
+# Empty folders only once they are 10 minutes old: a parallel session's hook has just made its folder and
+# writes into it a moment later (a burst of session starts deleted those, and the write failed).
+find "$STATE_ROOT" -mindepth 1 -maxdepth 1 -type d -empty -mmin +10 -delete 2>/dev/null
 rm -f "$STATE_DIR"/*
 mkdir -p "$STATE_DIR"
 
@@ -176,6 +185,18 @@ if [ ${#PROMPT} -lt 10 ]; then exit 0; fi
 
 # Check if we're in a graphmind-registered project
 graphmind which &>/dev/null || exit 0
+
+# Optional prompt guard: if ~/.graphmind/prompt-guard exists, this hook skips the prompt unless the guard
+# exits 0 and prints nothing, or one JSON object that is neither {"decision":"block"} nor {"continue":false}.
+# Claude Code runs UserPromptSubmit hooks in parallel, so a guard's block does not stop this hook by itself.
+GUARD="$HOME/.graphmind/prompt-guard"
+if [ -e "$GUARD" ] || [ -L "$GUARD" ]; then
+  [ -x "$GUARD" ] || exit 0
+  GUARD_OUT=$(printf '%s\n' "$INPUT" | "$GUARD" 2>/dev/null) || exit 0
+  if [ -n "$GUARD_OUT" ]; then
+    printf '%s' "$GUARD_OUT" | jq -es 'length == 1 and (.[0] | type == "object") and (.[0].decision != "block") and (.[0].continue != false)' >/dev/null 2>&1 || exit 0
+  fi
+fi
 
 MAX_CHARS=9000
 NL=$'\n'
