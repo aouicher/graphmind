@@ -1,6 +1,6 @@
 use crate::types::CliStatus;
 use graphmind_config::paths::home_dir;
-use sha2::{Digest, Sha256};
+use graphmind_config::releases::{download_verified_asset, HTTPS_ONLY, LATEST_DOWNLOAD_URL};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -46,12 +46,7 @@ pub async fn install_cli() -> Result<CliStatus, String> {
         "graphmind-cli-macos-x64"
     };
 
-    download_cli(
-        "https://github.com/aouicher/graphmind/releases/latest/download",
-        asset,
-        &bin_path,
-        HTTPS_ONLY,
-    )?;
+    download_cli(LATEST_DOWNLOAD_URL, asset, &bin_path, HTTPS_ONLY)?;
 
     // Run setup to install hooks, skills, CLAUDE.md, MCP configs
     std::process::Command::new(&bin_path)
@@ -61,10 +56,6 @@ pub async fn install_cli() -> Result<CliStatus, String> {
 
     Ok(installed_status(&bin_path))
 }
-
-/// The curl options for the release download: https only, including after redirects, and TLS 1.2
-/// or newer.
-const HTTPS_ONLY: &[&str] = &["--proto", "=https", "--proto-redir", "=https", "--tlsv1.2"];
 
 /// A new temporary download path next to `bin_path`, `<file name>.tmp.<pid>.<n>`: the counter
 /// keeps two installs in one process from sharing it, the process id two processes.
@@ -88,34 +79,9 @@ fn download_cli(
     bin_path: &Path,
     extra_curl_args: &[&str],
 ) -> Result<(), String> {
-    // SHA256SUMS is fetched first: if `latest` moves to a new release before the binary is
-    // downloaded, the binary doesn't match it and the install fails.
-    let sums = std::process::Command::new("curl")
-        .arg("-fsSL")
-        .args(extra_curl_args)
-        .arg(format!("{release_url}/SHA256SUMS"))
-        .output()
-        .map_err(|e| format!("Download failed: {e}"))?;
-    if !sums.status.success() {
-        return Err("Failed to download the release's SHA256SUMS".to_string());
-    }
-    let sums = String::from_utf8_lossy(&sums.stdout);
-
     let tmp_path = tmp_download_path(bin_path);
     let result = (|| {
-        let status = std::process::Command::new("curl")
-            .arg("-fsSL")
-            .args(extra_curl_args)
-            .arg("-o")
-            .arg(&tmp_path)
-            .arg(format!("{release_url}/{asset}"))
-            .status()
-            .map_err(|e| format!("Download failed: {e}"))?;
-        if !status.success() {
-            return Err("Failed to download CLI binary".to_string());
-        }
-
-        verify_sha256(&tmp_path, asset, &sums)?;
+        download_verified_asset(release_url, asset, &tmp_path, extra_curl_args)?;
 
         fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o755))
             .map_err(|e| e.to_string())?;
@@ -145,48 +111,6 @@ fn download_cli(
         fs::remove_file(&tmp_path).ok();
     }
     result
-}
-
-/// The SHA-256 that `sums`, a `SHA256SUMS` file in `sha256sum` format, lists for `asset`, in
-/// lowercase hex. Fails on a malformed line, on a name listed twice, and when `asset` isn't listed.
-fn expected_sha256(sums: &str, asset: &str) -> Result<String, String> {
-    let mut names = std::collections::HashSet::new();
-    let mut expected = None;
-    for line in sums.lines().filter(|line| !line.is_empty()) {
-        let (hash, name) = line
-            .split_once("  ")
-            .or_else(|| line.split_once(" *"))
-            .filter(|(hash, name)| {
-                hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) && !name.is_empty()
-            })
-            .ok_or_else(|| format!("Malformed line in the release's SHA256SUMS: {line:?}"))?;
-        if !names.insert(name) {
-            return Err(format!("{name} is listed twice in the release's SHA256SUMS"));
-        }
-        if name == asset {
-            expected = Some(hash.to_ascii_lowercase());
-        }
-    }
-    expected.ok_or_else(|| format!("{asset} is not listed in the release's SHA256SUMS"))
-}
-
-/// The SHA-256 of the file at `path`, in lowercase hex.
-fn sha256_file(path: &Path) -> Result<String, String> {
-    let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
-    let mut hasher = Sha256::new();
-    std::io::copy(&mut file, &mut hasher).map_err(|e| e.to_string())?;
-    Ok(format!("{:x}", hasher.finalize()))
-}
-
-/// Checks that the file at `path` has the SHA-256 that `sums` lists for `asset`.
-fn verify_sha256(path: &Path, asset: &str, sums: &str) -> Result<(), String> {
-    let expected = expected_sha256(sums, asset)?;
-    let actual = sha256_file(path)?;
-    if actual == expected {
-        Ok(())
-    } else {
-        Err(format!("checksum mismatch for {asset}: expected {expected}, got {actual}"))
-    }
 }
 
 #[derive(serde::Serialize)]
@@ -286,7 +210,7 @@ mod tests {
         let release = dir.join("release");
         fs::create_dir_all(&release).unwrap();
         fs::write(release.join(ASSET), content).unwrap();
-        let hash = sha256_file(&release.join(ASSET)).unwrap();
+        let hash = sha256_hex(content);
         fs::write(release.join("SHA256SUMS"), sums(&hash)).unwrap();
         format!("file://{}", release.display())
     }
@@ -294,6 +218,19 @@ mod tests {
     /// A release whose asset is a script that answers `--version` like graphmind.
     fn fake_release(dir: &Path) -> String {
         release_with(dir, "#!/bin/sh\necho graphmind 9.9.9\n", |hash| format!("{hash}  {ASSET}\n"))
+    }
+
+    /// The SHA-256 of `content`, in lowercase hex, as `shasum -a 256` prints it.
+    fn sha256_hex(content: &str) -> String {
+        let mut child = std::process::Command::new("shasum")
+            .args(["-a", "256"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), content.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        String::from_utf8(out.stdout).unwrap().split_whitespace().next().unwrap().to_string()
     }
 
     /// The leftover temporary downloads in `dir`.
@@ -347,7 +284,7 @@ mod tests {
 
         let wrong = release_with(dir.path(), script, |_| format!("{}  {ASSET}\n", "0".repeat(64)));
         let err = download_cli(&wrong, ASSET, &bin, &[]).unwrap_err();
-        assert!(err.starts_with(&format!("checksum mismatch for {ASSET}: expected 000")), "{err}");
+        assert!(err.starts_with(&format!("Checksum mismatch for {ASSET}: expected 000")), "{err}");
         assert!(!bin.exists());
         assert!(temp_files(dir.path()).is_empty());
 
@@ -356,21 +293,6 @@ mod tests {
         assert_eq!(err, format!("{ASSET} is not listed in the release's SHA256SUMS"));
         assert!(!bin.exists());
         assert!(temp_files(dir.path()).is_empty());
-    }
-
-    #[test]
-    fn expected_sha256_reads_sha256sum_lines() {
-        let (a, b) = ("a".repeat(64), "B".repeat(64));
-        let sums = format!("{a}  graphmind-cli-linux-x64\r\n{b} *GraphMind-macos-arm64.dmg\r\n");
-        assert_eq!(expected_sha256(&sums, "graphmind-cli-linux-x64").unwrap(), a);
-        assert_eq!(expected_sha256(&sums, "GraphMind-macos-arm64.dmg").unwrap(), b.to_lowercase());
-        assert!(expected_sha256(&sums, "graphmind-cli-linux").unwrap_err().contains("not listed"));
-
-        let duplicate = format!("{a}  x\n{b}  x\n");
-        assert!(expected_sha256(&duplicate, "x").unwrap_err().contains("listed twice"));
-        for malformed in [format!("{a} x"), format!("{}  x", &a[1..]), format!("{}g  x", &a[1..]), format!("{a}  ")] {
-            assert!(expected_sha256(&malformed, "x").unwrap_err().starts_with("Malformed"), "{malformed}");
-        }
     }
 
     /// Every failure removes the download: a download that fails, a binary that doesn't run, and

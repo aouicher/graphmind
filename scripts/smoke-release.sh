@@ -75,14 +75,16 @@ ASSETS="$(gh release view "$VERSION" --repo "$REPO" --json assets -q '.assets[].
 for asset in graphmind-cli-linux-x64 graphmind-cli-macos-arm64 graphmind-cli-macos-x64 graphmind-cli-windows-x64.exe \
     GraphMind-macos-arm64.dmg GraphMind-macos-x64.dmg \
     GraphMind-macos-aarch64.app.tar.gz GraphMind-macos-aarch64.app.tar.gz.sig \
-    GraphMind-macos-x86_64.app.tar.gz GraphMind-macos-x86_64.app.tar.gz.sig latest.json; do
+    GraphMind-macos-x86_64.app.tar.gz GraphMind-macos-x86_64.app.tar.gz.sig latest.json SHA256SUMS; do
     if grep -qxF "$asset" <<<"$ASSETS"; then ok "asset $asset"; else ko "asset $asset missing from the release"; fi
 done
 
 gh release download "$VERSION" --repo "$REPO" -D "$DL" \
-    -p latest.json -p graphmind-cli-linux-x64 -p graphmind-cli-macos-arm64 -p graphmind-cli-macos-x64 \
+    -p latest.json -p SHA256SUMS -p graphmind-cli-linux-x64 -p graphmind-cli-macos-arm64 -p graphmind-cli-macos-x64 \
     -p graphmind-cli-windows-x64.exe -p "GraphMind-macos-$MAC_ARCH.dmg" >/dev/null 2>&1 \
     || ko "download of the release assets failed"
+
+check "downloaded assets match SHA256SUMS" sh -c "cd '$DL' && shasum -a 256 -c SHA256SUMS --ignore-missing"
 
 if [ -f "$DL/latest.json" ]; then
     expect "updater latest.json announces $BARE" "\"$BARE\"" "$(jq -r .version "$DL/latest.json" | sed 's/^/"/;s/$/"/')"

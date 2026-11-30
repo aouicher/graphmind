@@ -7,7 +7,7 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ### Changed
 
-- **Downloaded CLI binaries are checked against the release's SHA256SUMS.** Releases now publish a `SHA256SUMS` file covering every asset (check a manual download with `shasum -a 256 -c SHA256SUMS --ignore-missing`). The desktop app's CLI install and `graphmind update` download it with the binary and refuse a binary whose SHA-256 doesn't match, or that it doesn't list, before making it executable or running it; the download is removed. `graphmind update` to a release published without `SHA256SUMS` fails, so update to such a release with the install script.
+- **Releases publish `SHA256SUMS`, and downloaded CLI binaries are checked against it.** The desktop app and `graphmind update` download the CLI over https only and check it against the release's `SHA256SUMS` before running it, refusing a binary that doesn't match. `graphmind update` to 0.3.10 or earlier, published without `SHA256SUMS`, fails: install those with the install script. This protects against a corrupted or swapped download, not against a compromised release (`SHA256SUMS` is not signed). Check a manual download with `shasum -a 256 -c SHA256SUMS --ignore-missing`.
 
 ## [0.3.10] - 2026-11-30
 
