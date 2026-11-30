@@ -5,6 +5,8 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ## [Unreleased]
 
+## [0.3.13] - 2026-11-30
+
 ### Changed
 
 - **The instruction block `graphmind setup` writes to `~/.claude/CLAUDE.md` asks for `--priority` only on the few facts every session needs.** It said to use it for "critical always-needed facts", while the hooks, the MCP server and the `/gm-memory` skill already asked for the few: every priority fact is injected into every session, so each extra one crowds out the others.
