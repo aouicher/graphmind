@@ -200,37 +200,40 @@ impl GraphBuilder {
                 .is_ok()
     }
 
-    /// Removes everything stored for `file`: its edges (both ways), symbols, file row and
-    /// hash-cache entry. Failures are printed and added to `errors`.
-    fn forget_file(&mut self, file: &str, errors: &mut Vec<String>) {
-        if let Err(e) = self.db.execute(
-            "DELETE FROM edges WHERE from_id IN (SELECT id FROM symbols WHERE file = ?1) OR to_id IN (SELECT id FROM symbols WHERE file = ?1)",
-            params![file],
-        ) {
-            let msg = format!("error: failed to delete stale edges for {}: {}", file, e);
+    /// Removes everything stored for `file` in one transaction: its edges (both ways), symbols and
+    /// file row, then its hash-cache entry. On failure nothing is removed, the error is printed and
+    /// added to `errors`, and the result is false.
+    fn forget_file(&mut self, file: &str, errors: &mut Vec<String>) -> bool {
+        let result = self.db.execute_batch("BEGIN").and_then(|_| {
+            self.db.execute(
+                "DELETE FROM edges WHERE from_id IN (SELECT id FROM symbols WHERE file = ?1) OR to_id IN (SELECT id FROM symbols WHERE file = ?1)",
+                params![file],
+            )?;
+            self.db.execute("DELETE FROM symbols WHERE file = ?1", params![file])?;
+            self.db.execute("DELETE FROM files WHERE path = ?1", params![file])?;
+            self.db.execute_batch("COMMIT")
+        });
+        if let Err(e) = result {
+            let _ = self.db.execute_batch("ROLLBACK");
+            let msg = format!("error: failed to delete stale records for {}: {}", file, e);
             eprintln!("{}", msg);
             errors.push(msg);
-        }
-        if let Err(e) = self.db.execute("DELETE FROM symbols WHERE file = ?1", params![file]) {
-            let msg = format!("error: failed to delete stale symbols for {}: {}", file, e);
-            eprintln!("{}", msg);
-            errors.push(msg);
-        }
-        if let Err(e) = self.db.execute("DELETE FROM files WHERE path = ?1", params![file]) {
-            let msg = format!("error: failed to delete stale file record for {}: {}", file, e);
-            eprintln!("{}", msg);
-            errors.push(msg);
-        }
-        self.cache.remove(file);
-    }
-
-    /// `forget_file` for a file an earlier build stored; true when there was something to remove.
-    fn forget_if_indexed(&mut self, file: &str, errors: &mut Vec<String>) -> bool {
-        if !self.is_indexed(file) {
             return false;
         }
-        self.forget_file(file, errors);
+        self.cache.remove(file);
         true
+    }
+
+    /// Reports a file the build skips and, when `forget` is set, removes what an earlier build
+    /// stored for it. Returns how many files were removed (0 or 1). The line is printed when
+    /// records were removed, on a full build, and always when the records are kept (`!forget`).
+    /// The path is escaped so control characters in a file name can't forge terminal lines.
+    fn skip_file(&mut self, rel_path: &str, why: &str, forget: bool, full: bool, errors: &mut Vec<String>) -> usize {
+        let removed = usize::from(forget && self.is_indexed(rel_path) && self.forget_file(rel_path, errors));
+        if removed > 0 || full || !forget {
+            eprintln!("Skipped {}: {}", rel_path.escape_debug(), why);
+        }
+        removed
     }
 
     pub fn build(&mut self, project_path: &str, options: &BuildOptions) -> BuildResult {
@@ -287,8 +290,10 @@ impl GraphBuilder {
             let under_unreadable = |path: &str| unreadable.iter().any(|dir| Path::new(path).starts_with(dir));
 
             for stale in &all_known {
-                if !current_paths.contains(stale) && !under_unreadable(stale) {
-                    self.forget_file(stale, &mut errors);
+                if !current_paths.contains(stale)
+                    && !under_unreadable(stale)
+                    && self.forget_file(stale, &mut errors)
+                {
                     deleted += 1;
                 }
             }
@@ -316,16 +321,11 @@ impl GraphBuilder {
 
             let rel_path = pathdiff(file.full_path.to_str().unwrap_or(""), project_path);
 
-            // A file that isn't UTF-8 is skipped and named, and, like a minified file below, loses
-            // what an earlier build stored for it. One that can't be read now (permissions) is
-            // skipped with a warning and, like an unreadable folder, keeps what the graph has.
+            // Not UTF-8: skipped and forgotten. Unreadable (permissions, I/O): skipped, records kept.
             let content = match fs::read_to_string(&file.read_path) {
                 Ok(c) => c,
                 Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
-                    eprintln!("Skipped {}: not UTF-8", rel_path);
-                    if self.forget_if_indexed(&rel_path, &mut errors) {
-                        deleted += 1;
-                    }
+                    deleted += self.skip_file(&rel_path, "not UTF-8", true, options.full, &mut errors);
                     skipped += 1;
                     continue;
                 }
@@ -336,18 +336,15 @@ impl GraphBuilder {
                 }
             };
 
-            // Skip minified/bundled files: avg line > 500 chars with significant size, and name
-            // them. Markdown is exempt: one line per paragraph is normal prose, not a bundle. One
-            // indexed before it was minified (or before this check) is still found on disk, so the
-            // stale scan above keeps it: drop what an earlier build stored for it here.
-            if file.language != "markdown" && content.len() > 5000 {
+            // Minified/bundled (avg line > 500 chars, over 5000): skipped and forgotten. Markdown up
+            // to MARKDOWN_MINIFIED_EXEMPT_MAX_BYTES is exempt: one line per paragraph is prose.
+            let exempt = file.language == "markdown" && content.len() <= MARKDOWN_MINIFIED_EXEMPT_MAX_BYTES;
+            if !exempt && content.len() > 5000 {
                 let line_count = content.lines().count().max(1);
                 let average = content.len() / line_count;
                 if average > 500 {
-                    eprintln!("Skipped {}: minified (average line {} bytes)", rel_path, average);
-                    if self.forget_if_indexed(&rel_path, &mut errors) {
-                        deleted += 1;
-                    }
+                    let why = format!("minified (average line {average} bytes)");
+                    deleted += self.skip_file(&rel_path, &why, true, options.full, &mut errors);
                     skipped += 1;
                     continue;
                 }
@@ -398,15 +395,12 @@ impl GraphBuilder {
                     }).collect(),
                 }
             } else {
-                // A file the parser refuses is skipped and named like an unreadable one. Its outgoing
-                // edges are already gone (above), so keeping its old symbols would leave half a file.
+                // An unsupported language is permanent: skipped and forgotten. Any other parse error
+                // (grammar failed to load, no tree) may be transient: skipped, named, records kept.
                 match parse_single(file.full_path.to_str().unwrap_or(""), &content, &file.language) {
                     Ok(p) => p,
                     Err(e) => {
-                        eprintln!("Skipped {}: {}", rel_path, e);
-                        if self.forget_if_indexed(&rel_path, &mut errors) {
-                            deleted += 1;
-                        }
+                        deleted += self.skip_file(&rel_path, &e, is_unsupported_language(&e), options.full, &mut errors);
                         skipped += 1;
                         continue;
                     }
@@ -819,9 +813,28 @@ fn pathdiff(full_path: &str, base: &str) -> String {
         .unwrap_or_else(|_| full_path.to_string())
 }
 
+/// Markdown larger than this is checked for minification like any other file: a huge one-line
+/// base64 blob in a `.md` is not prose.
+const MARKDOWN_MINIFIED_EXEMPT_MAX_BYTES: usize = 2_000_000;
+
+/// Whether a `parse_single` error says the language has no parser (a permanent condition), as
+/// opposed to a failure that may not repeat (grammar failed to load, no tree produced).
+fn is_unsupported_language(error: &str) -> bool {
+    error.starts_with("Unsupported language")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only the parser's "no parser for this language" error lets the build forget a file's records.
+    #[test]
+    fn only_unsupported_language_errors_forget_records() {
+        let error = parse_single("probe", "", "no-such-language").unwrap_err();
+        assert!(is_unsupported_language(&error), "{error}");
+        assert!(!is_unsupported_language("Failed to set language: incompatible version"));
+        assert!(!is_unsupported_language("Failed to parse source"));
+    }
 
     /// Every language a file extension maps to has a parser: a mapped language without one would
     /// make the build skip each file of it ("Unsupported language"). Markdown has its own parser.

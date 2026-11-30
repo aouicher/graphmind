@@ -76,10 +76,10 @@ fn build_all_exits_non_zero_when_a_project_fails() {
     env.run_ok(&["build", "--all"]);
 }
 
-/// The build names each file the minified check skips, with its average line length. Markdown
-/// with long lines is prose: indexed, not named.
+/// The build names each file the minified check skips, with its average line length. The
+/// long-line markdown file is the control: neither named nor counted as skipped.
 #[test]
-fn build_names_minified_files_and_keeps_long_line_markdown() {
+fn build_names_minified_files() {
     let env = CliTestEnv::new();
     let project = env.home.path().join("minified-project");
     std::fs::create_dir_all(project.join("src")).unwrap();
