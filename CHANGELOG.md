@@ -5,6 +5,14 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ## [Unreleased]
 
+### Changed
+
+- **`graphmind update` and the desktop app now check the signature of `SHA256SUMS`.** The project's Ed25519 public key is built in, and the CLI download is refused when `SHA256SUMS.sig` is missing or doesn't verify, so a swapped `SHA256SUMS` can no longer vouch for a swapped binary. Releases from this one on are signed. The install script still checks the SHA-256 only. Versions up to 0.3.13 don't check the signature, and nothing prevents going back to an older signed release.
+
+### Upgrading
+
+Nothing to do. Updating from a version that checks signatures to a release published without `SHA256SUMS.sig` fails: reinstall with the install script or Homebrew.
+
 ## [0.3.13] - 2026-11-30
 
 ### Changed
