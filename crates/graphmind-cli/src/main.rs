@@ -536,13 +536,14 @@ enum Background {
     /// Hooks, git hooks, scripts: auto-setup only. Hooks are how an upgrade reaches people who
     /// never run graphmind in a terminal; notices and network checks would only cost them time.
     AutoSetupOnly,
-    /// `GRAPHMIND_SKIP_NOTICES` (tests, graphmind's own child processes), and commands that
-    /// manage setup themselves or must stay fast and silent.
+    /// `GRAPHMIND_SKIP_NOTICES` (tests, graphmind's own child processes), commands that manage
+    /// setup themselves or must stay fast and silent, and `link-worktrees`: memory upkeep resolves
+    /// the current directory's project, which would register the worktree it is opting out.
     Off,
 }
 
 fn background(command: &Commands, skip_notices: bool, interactive: bool) -> Background {
-    if skip_notices || matches!(command, Commands::Setup | Commands::Mcp | Commands::Update { .. } | Commands::Which) {
+    if skip_notices || matches!(command, Commands::Setup | Commands::Mcp | Commands::Update { .. } | Commands::Which | Commands::LinkWorktrees { .. }) {
         return Background::Off;
     }
     if interactive {
@@ -878,7 +879,8 @@ mod tests {
         // Hooks and scripts: no terminal, no env var needed.
         assert_eq!(background(&status, false, false), Background::AutoSetupOnly);
         assert_eq!(background(&status, true, true), Background::Off);
-        for command in [Commands::Setup, Commands::Mcp, Commands::Update { check: false }, Commands::Which] {
+        let link_worktrees = Commands::LinkWorktrees { state: Some("off".into()), slug: None };
+        for command in [Commands::Setup, Commands::Mcp, Commands::Update { check: false }, Commands::Which, link_worktrees] {
             assert_eq!(background(&command, false, true), Background::Off);
             assert_eq!(background(&command, false, false), Background::Off);
         }
