@@ -502,3 +502,37 @@ fn session_hook_keeps_new_empty_state_folders() {
     let shown = std::fs::read_to_string(state.join("s1/priority-ids")).unwrap();
     assert!(!shown.trim().is_empty(), "shown ids recorded");
 }
+
+/// A resumed or forked session already holds the SessionStart briefing in its restored transcript: the hook prints
+/// nothing and keeps the session's shown-state. Startup, /clear and compaction still brief, and so does an input
+/// without a `source` or that is not a JSON object.
+#[test]
+fn session_hook_skips_only_resume_and_fork() {
+    if std::process::Command::new("jq").arg("--version").output().is_err() {
+        return; // the hooks need jq
+    }
+    let env = CliTestEnv::new();
+    current_setup(&env);
+    let project = env.fixture_path();
+    env.run_ok(&["install", "hook-claude"]);
+    env.run_ok(&["memory", "add", "deploy pipeline uses terraform apply", "--slug", "hooks-test", "--priority"]);
+
+    for source in ["startup", "clear", "compact"] {
+        let out = run_hook(&env, "graphmind-session.sh", &project, &json!({"session_id": "s1", "source": source}));
+        assert!(out.contains("terraform apply"), "{source} briefs: {out}");
+    }
+    let ids = env.home.path().join(".graphmind/hook-state/s1/priority-ids");
+    let shown = std::fs::read_to_string(&ids).unwrap();
+    assert!(!shown.trim().is_empty(), "shown ids recorded");
+
+    for source in ["resume", "fork"] {
+        let out = run_hook(&env, "graphmind-session.sh", &project, &json!({"session_id": "s1", "source": source}));
+        assert!(out.trim().is_empty(), "{source} prints nothing: {out}");
+        assert_eq!(std::fs::read_to_string(&ids).unwrap(), shown, "{source} keeps the shown-state");
+    }
+
+    for (id, input) in [("s2", json!({"session_id": "s2"})), ("s3", json!("not an object"))] {
+        let out = run_hook(&env, "graphmind-session.sh", &project, &input);
+        assert!(out.contains("terraform apply"), "{id}: a missing source or unreadable input briefs: {out}");
+    }
+}

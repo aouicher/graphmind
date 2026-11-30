@@ -5,13 +5,18 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ## [Unreleased]
 
+### Added
+
+- **The prompt hook can skip prompts a guard of yours blocks.** If an executable exists at `~/.graphmind/prompt-guard`, the `UserPromptSubmit` hook passes it its input on stdin and skips the prompt, with no memories and no code search sent to the embedding provider, when the guard prints `{"decision":"block"}` or `{"continue":false}`, exits non-zero, prints something that isn't JSON, or isn't executable. Empty output allows the prompt. Without the file nothing changes. See "Claude Code search hook" in the README.
+
+### Changed
+
+- **Resumed sessions are no longer briefed again.** The SessionStart hook now exits at once when Claude Code resumes a session, since the briefing is already in its restored transcript. Startup, `/clear` and compaction still brief. Forked sessions are skipped too.
+
 ### Fixed
 
 - **`graphmind build --watch` works for a project inside a `tmp`, `build`, `out`, `log` or `env` folder.** The excluded-folder check ran on the absolute path, so a project under `/tmp`, `~/build` or the like never rebuilt on any edit. Only the folders inside the project count now: `node_modules`, `.git` or `src/tmp` there are still ignored, and a file merely named `build` isn't.
 - MCP entries point at a graphmind that exists when it's installed in `~/.local/bin` or Homebrew's folder and the process doesn't have that folder on PATH, as in the desktop app started from the Finder. Thanks @KennethWKZ.
-### Added
-
-- **The prompt hook can skip prompts a guard of yours blocks.** If an executable exists at `~/.graphmind/prompt-guard`, the `UserPromptSubmit` hook passes it its input on stdin and skips the prompt, with no memories and no code search sent to the embedding provider, when the guard prints `{"decision":"block"}` or `{"continue":false}`, exits non-zero, prints something that isn't JSON, or isn't executable. Empty output allows the prompt. Without the file nothing changes. See "Claude Code search hook" in the README.
 
 ## [0.3.9] - 2026-11-27
 

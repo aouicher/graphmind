@@ -86,6 +86,13 @@ if ! command -v graphmind &>/dev/null; then exit 0; fi
 
 INPUT=$(cat)
 
+# A resumed session already holds the briefing in its restored transcript, and its shown-state normally still
+# applies: running again only adds a duplicate. `fork` is not a documented SessionStart source (startup,
+# resume, clear, compact); it is skipped in case a client sends it. A missing source or unreadable input briefs.
+case "$(echo "$INPUT" | jq -r '.source // empty')" in
+  resume|fork) exit 0 ;;
+esac
+
 # Check if we're in a graphmind-registered project
 graphmind which &>/dev/null || exit 0
 
