@@ -2,13 +2,22 @@ use crate::cache::FileHashCache;
 use crate::markdown::parse_markdown;
 use crate::paths::project_file;
 use crate::schema::init_database;
-use graphmind_core::{parse_single, ParsedFile};
+use graphmind_core::{parse_single, ParsedFile, UNSUPPORTED_LANGUAGE};
 use rusqlite::{params, Connection};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Markdown larger than this is checked for minification like any other file: a huge one-line
+/// base64 blob in a `.md` is not prose.
+const MARKDOWN_MINIFIED_EXEMPT_MAX_BYTES: usize = 2_000_000;
+
+/// A file is minified when it is larger than `MINIFIED_MIN_BYTES` and its lines average more
+/// than `MINIFIED_AVG_LINE_BYTES`.
+const MINIFIED_MIN_BYTES: usize = 5000;
+const MINIFIED_AVG_LINE_BYTES: usize = 500;
 
 const LANGUAGE_MAP: &[(&str, &str)] = &[
     (".ts", "typescript"),
@@ -204,18 +213,17 @@ impl GraphBuilder {
     /// file row, then its hash-cache entry. On failure nothing is removed, the error is printed and
     /// added to `errors`, and the result is false.
     fn forget_file(&mut self, file: &str, errors: &mut Vec<String>) -> bool {
-        let result = self.db.execute_batch("BEGIN").and_then(|_| {
-            self.db.execute(
+        let result = self.db.unchecked_transaction().and_then(|tx| {
+            tx.execute(
                 "DELETE FROM edges WHERE from_id IN (SELECT id FROM symbols WHERE file = ?1) OR to_id IN (SELECT id FROM symbols WHERE file = ?1)",
                 params![file],
             )?;
-            self.db.execute("DELETE FROM symbols WHERE file = ?1", params![file])?;
-            self.db.execute("DELETE FROM files WHERE path = ?1", params![file])?;
-            self.db.execute_batch("COMMIT")
+            tx.execute("DELETE FROM symbols WHERE file = ?1", params![file])?;
+            tx.execute("DELETE FROM files WHERE path = ?1", params![file])?;
+            tx.commit()
         });
         if let Err(e) = result {
-            let _ = self.db.execute_batch("ROLLBACK");
-            let msg = format!("error: failed to delete stale records for {}: {}", file, e);
+            let msg = format!("error: failed to delete stale records for {}: {}", display_path(file), e);
             eprintln!("{}", msg);
             errors.push(msg);
             return false;
@@ -224,16 +232,17 @@ impl GraphBuilder {
         true
     }
 
-    /// Reports a file the build skips and, when `forget` is set, removes what an earlier build
-    /// stored for it. Returns how many files were removed (0 or 1). The line is printed when
-    /// records were removed, on a full build, and always when the records are kept (`!forget`).
-    /// The path is escaped so control characters in a file name can't forge terminal lines.
-    fn skip_file(&mut self, rel_path: &str, why: &str, forget: bool, full: bool, errors: &mut Vec<String>) -> usize {
-        let removed = usize::from(forget && self.is_indexed(rel_path) && self.forget_file(rel_path, errors));
-        if removed > 0 || full || !forget {
-            eprintln!("Skipped {}: {}", rel_path.escape_debug(), why);
+    /// Reports a file the build skips and, with `OnSkip::Forget`, removes what an earlier build
+    /// stored for it. Returns 1 when the file's records were removed, otherwise 0. The line is
+    /// printed when forgetting was attempted (the file was indexed, whether or not the removal
+    /// succeeded), on a full build, and always when the records are kept.
+    fn skip_file(&mut self, rel_path: &str, why: &str, on_skip: OnSkip, full_build: bool, errors: &mut Vec<String>) -> usize {
+        let forgetting = on_skip == OnSkip::Forget && self.is_indexed(rel_path);
+        let removed = forgetting && self.forget_file(rel_path, errors);
+        if forgetting || full_build || on_skip == OnSkip::Keep {
+            eprintln!("Skipped {}: {}", display_path(rel_path), why);
         }
-        removed
+        usize::from(removed)
     }
 
     pub fn build(&mut self, project_path: &str, options: &BuildOptions) -> BuildResult {
@@ -285,7 +294,7 @@ impl GraphBuilder {
             // A folder the walk couldn't read hides its files, which are not gone: they stay in
             // the graph as they are.
             for dir in &unreadable {
-                eprintln!("warn: cannot read {dir}: its files stay in the graph as they were");
+                eprintln!("warn: cannot read {}: its files stay in the graph as they were", display_path(dir));
             }
             let under_unreadable = |path: &str| unreadable.iter().any(|dir| Path::new(path).starts_with(dir));
 
@@ -325,26 +334,26 @@ impl GraphBuilder {
             let content = match fs::read_to_string(&file.read_path) {
                 Ok(c) => c,
                 Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
-                    deleted += self.skip_file(&rel_path, "not UTF-8", true, options.full, &mut errors);
+                    deleted += self.skip_file(&rel_path, "not UTF-8", OnSkip::Forget, options.full, &mut errors);
                     skipped += 1;
                     continue;
                 }
                 Err(e) => {
-                    eprintln!("warn: cannot read {rel_path}: {e}; its records stay in the graph as they were");
+                    eprintln!("warn: cannot read {}: {e}; its records stay in the graph as they were", display_path(&rel_path));
                     skipped += 1;
                     continue;
                 }
             };
 
-            // Minified/bundled (avg line > 500 chars, over 5000): skipped and forgotten. Markdown up
+            // Minified/bundled (see MINIFIED_MIN_BYTES and MINIFIED_AVG_LINE_BYTES): skipped and forgotten. Markdown up
             // to MARKDOWN_MINIFIED_EXEMPT_MAX_BYTES is exempt: one line per paragraph is prose.
             let exempt = file.language == "markdown" && content.len() <= MARKDOWN_MINIFIED_EXEMPT_MAX_BYTES;
-            if !exempt && content.len() > 5000 {
+            if !exempt && content.len() > MINIFIED_MIN_BYTES {
                 let line_count = content.lines().count().max(1);
                 let average = content.len() / line_count;
-                if average > 500 {
+                if average > MINIFIED_AVG_LINE_BYTES {
                     let why = format!("minified (average line {average} bytes)");
-                    deleted += self.skip_file(&rel_path, &why, true, options.full, &mut errors);
+                    deleted += self.skip_file(&rel_path, &why, OnSkip::Forget, options.full, &mut errors);
                     skipped += 1;
                     continue;
                 }
@@ -400,7 +409,7 @@ impl GraphBuilder {
                 match parse_single(file.full_path.to_str().unwrap_or(""), &content, &file.language) {
                     Ok(p) => p,
                     Err(e) => {
-                        deleted += self.skip_file(&rel_path, &e, is_unsupported_language(&e), options.full, &mut errors);
+                        deleted += self.skip_file(&rel_path, &e, if is_unsupported_language(&e) { OnSkip::Forget } else { OnSkip::Keep }, options.full, &mut errors);
                         skipped += 1;
                         continue;
                     }
@@ -813,14 +822,24 @@ fn pathdiff(full_path: &str, base: &str) -> String {
         .unwrap_or_else(|_| full_path.to_string())
 }
 
-/// Markdown larger than this is checked for minification like any other file: a huge one-line
-/// base64 blob in a `.md` is not prose.
-const MARKDOWN_MINIFIED_EXEMPT_MAX_BYTES: usize = 2_000_000;
+/// Escapes a path for a message: control characters in a file name can't forge terminal lines.
+fn display_path(path: &str) -> String {
+    path.escape_debug().to_string()
+}
+
+/// What the build does with the records an earlier build stored for a file it skips.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OnSkip {
+    /// The skip is permanent: remove the file's records.
+    Forget,
+    /// The skip may not repeat: leave the file's records in the graph.
+    Keep,
+}
 
 /// Whether a `parse_single` error says the language has no parser (a permanent condition), as
 /// opposed to a failure that may not repeat (grammar failed to load, no tree produced).
 fn is_unsupported_language(error: &str) -> bool {
-    error.starts_with("Unsupported language")
+    error.starts_with(UNSUPPORTED_LANGUAGE)
 }
 
 #[cfg(test)]

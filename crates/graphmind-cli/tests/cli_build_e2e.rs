@@ -100,3 +100,27 @@ fn build_names_minified_files() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("| 1 skipped |"), "only the bundle is skipped:\n{stdout}");
 }
+
+/// An incremental build prints the `Skipped` line for a minified file only when it removed
+/// something; a full build prints it every time.
+#[test]
+fn build_skip_line_is_quiet_on_incremental_when_nothing_was_removed() {
+    let env = CliTestEnv::new();
+    let project = env.home.path().join("skip-line-project");
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    std::fs::write(project.join("src/app.ts"), "export function main(): number {\n  return 1;\n}\n").unwrap();
+    std::fs::write(project.join("src/bundle.ts"), "export function helper(){return 1};".repeat(200)).unwrap();
+    env.run_ok(&["register", project.to_str().unwrap(), "--slug", "skip-line"]);
+
+    let full = env.run(&["build", "skip-line", "--full"]);
+    let full_stderr = String::from_utf8_lossy(&full.stderr);
+    assert!(full_stderr.contains("Skipped src/bundle.ts"), "a full build names it:\n{full_stderr}");
+
+    let incremental = env.run(&["build", "skip-line"]);
+    let incremental_stderr = String::from_utf8_lossy(&incremental.stderr);
+    assert!(incremental.status.success(), "{incremental_stderr}");
+    assert!(
+        !incremental_stderr.contains("Skipped src/bundle.ts"),
+        "an incremental build removed nothing, so it stays quiet:\n{incremental_stderr}"
+    );
+}

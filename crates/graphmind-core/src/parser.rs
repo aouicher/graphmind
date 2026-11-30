@@ -8,6 +8,9 @@ pub struct ParseResult {
     pub imports: Vec<ResolvedImport>,
 }
 
+/// Prefix of the error `parse` returns for a language it has no parser for.
+pub const UNSUPPORTED_LANGUAGE: &str = "Unsupported language";
+
 pub fn parse(path: &str, source: &str, language: &str) -> Result<ParseResult, String> {
     let mut parser = tree_sitter::Parser::new();
 
@@ -41,7 +44,7 @@ pub fn parse(path: &str, source: &str, language: &str) -> Result<ParseResult, St
         "r" => tree_sitter_r::LANGUAGE.into(),
         "graphql" => tree_sitter_graphql::LANGUAGE.into(),
         "powershell" => tree_sitter_powershell::LANGUAGE.into(),
-        _ => return Err(format!("Unsupported language: {language}")),
+        _ => return Err(format!("{UNSUPPORTED_LANGUAGE}: {language}")),
     };
 
     parser

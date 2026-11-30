@@ -561,8 +561,23 @@ fn markdown_with_long_lines_is_indexed_unless_huge() {
     assert_eq!(s.count(FILES, "docs/blob.md"), 0, "the blob is not indexed");
 }
 
-/// A file that isn't UTF-8 counts as skipped (it used to vanish from the counts) and, when an
-/// earlier build indexed it, its symbols, file row and hash-cache entry go, counted as deleted once.
+/// The markdown exemption covers files up to exactly 2_000_000 bytes: that size is indexed, one
+/// byte more is checked for minification and skipped.
+#[test]
+fn markdown_exemption_cap_is_inclusive() {
+    let mut s = Scratch::new();
+    let line = |len: usize| format!("# Title {}", "a".repeat(len - "# Title ".len()));
+    s.write("docs/at_cap.md", line(2_000_000));
+    s.write("docs/over_cap.md", line(2_000_001));
+
+    let result = s.build(true);
+    assert_eq!(result.skipped, 1, "only the file over the cap is skipped");
+    assert_eq!(s.count(FILES, "docs/at_cap.md"), 1, "a file at the cap is indexed");
+    assert_eq!(s.count(FILES, "docs/over_cap.md"), 0, "a file one byte over is not");
+}
+
+/// A file that isn't UTF-8 counts as skipped and, when an earlier build indexed it, its symbols,
+/// file row and hash-cache entry go, counted as deleted once.
 #[test]
 fn non_utf8_file_is_skipped_and_forgotten() {
     let mut s = Scratch::new();

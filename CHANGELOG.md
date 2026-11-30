@@ -7,12 +7,13 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ### Fixed
 
-- **Minified files are named and leave nothing behind.** The build prints `Skipped <path>: minified (average line N bytes)` for each file it skips as minified (more than 5,000 characters, lines averaging over 500). A file indexed before it became minified, or before graphmind skipped such files, kept its old symbols and file record forever; the build now removes them the first time it skips the file and counts them as deleted once. On an incremental build the line is printed only when something was removed.
+- **Minified files are named and leave nothing behind.** The build prints `Skipped <path>: minified (average line N bytes)` for each file it skips as minified (more than 5,000 characters, lines averaging over 500). A file indexed before it became minified, or before graphmind skipped such files, kept its old symbols and file record forever; the build now removes them the first time it skips the file and counts them as deleted once.
 - **Markdown isn't skipped as minified.** A document written one paragraph per line averages over 500 characters a line, like a minified file, and was left out of the graph. Markdown up to 2 MB is now always indexed; a larger one-line markdown file is still treated as minified.
 - **Files that aren't UTF-8 are named and forgotten.** A source file that can't be read as UTF-8 (a Latin-1 PHP file, say) was dropped without a word: it wasn't in the skipped count, and what an earlier build stored for it stayed. The build now prints `Skipped src/legacy.php: not UTF-8`, counts it as skipped and removes its earlier records.
 - **Files in an unsupported language are named and forgotten.** A file the parser has no grammar for is printed as `Skipped <path>: Unsupported language: <name>`, counted as skipped, and its earlier records are removed; before, it kept its old symbols without their outgoing edges.
 - **Unreadable files keep their data.** A file that can't be read (permissions, I/O error) is skipped with a warning and keeps what the graph already has for it, like a folder that can't be read.
-- **Other parse errors are named and keep their data.** If the parser fails on a file for another reason (the grammar didn't load, no tree was produced), the build prints `Skipped <path>: <error>`, counts it as skipped and keeps its earlier records, so the next build tries it again.
+- **Other parse errors are named and keep their data.** If the parser fails on a file for another reason (the grammar didn't load, no tree was produced), the build prints `Skipped <path>: <error>`, counts it as skipped and keeps its earlier records, so the next build tries it again. This line is printed on every build.
+- **When the skip line is printed.** For minified, non-UTF-8 and unsupported-language files, an incremental build prints the `Skipped` line only when it tried to remove the file's earlier records; `graphmind build --full` prints it every time. A file that is forgotten and later becomes valid again gets its incoming edges back at the next `graphmind build --full`.
 
 ## [0.3.9] - 2026-11-27
 
