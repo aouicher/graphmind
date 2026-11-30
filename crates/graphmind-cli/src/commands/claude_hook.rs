@@ -145,7 +145,7 @@ if [ -n "$RECENT_MEM" ]; then
   MSG="$MSG${NL}${NL}Recent memories:${NL}$RECENT_MEM"
 fi
 
-MSG="$MSG${NL}${NL}Auto-memory is ON: save decisions/patterns/conventions via gm_memory_add. Use --priority for always-injected facts. Recall via gm_memory_search."
+MSG="$MSG${NL}${NL}Auto-memory is ON: save decisions/patterns/conventions via gm_memory_add, one fact per entry. When the user changes a decision, update its fact (gm_memory_update) instead of adding a contradicting one. Use --priority only for the few facts every session needs: they are injected into every session, and this briefing is cut to stay under the hook output limit. Recall via gm_memory_search."
 
 if [ ${#MSG} -gt $MAX_CHARS ]; then
   MSG="${MSG:0:$MAX_CHARS}${NL}[graphmind: cut to fit the hook output limit]"
@@ -220,7 +220,7 @@ TURN_COUNT=$(( $(cat "$STATE_DIR/turns" 2>/dev/null || echo 0) + 1 ))
 echo "$TURN_COUNT" > "$STATE_DIR/turns"
 CHECKPOINT_MSG=""
 if [ $((TURN_COUNT % 10)) -eq 0 ]; then
-  CHECKPOINT_MSG="[graphmind checkpoint — prompt $TURN_COUNT] Review the last 10 prompts. Call gm_session_analyze with an array of facts (decisions, conventions, bugs, constraints) that emerged — it batch-saves and deduplicates in one call. Use priority=true for facts needed every session."
+  CHECKPOINT_MSG="[graphmind checkpoint — prompt $TURN_COUNT] Review the last 10 prompts. Call gm_session_analyze with an array of facts (decisions, conventions, bugs, constraints) that emerged — it batch-saves and deduplicates in one call. Use priority=true only for the few facts every session needs."
 fi
 
 # --- Priority memories: SessionStart already showed them. Add only new ones (by id). ---
@@ -679,5 +679,28 @@ mod settings_tests {
                 "Stop": [{"matcher": "*", "hooks": [{"type": "command", "command": "/h/my-graphmind-notes.sh"}]}]
             })
         );
+    }
+}
+
+#[cfg(test)]
+mod memory_advice_tests {
+    use super::*;
+
+    /// The briefing asks for an update instead of a contradicting fact, and keeps priority for
+    /// the few facts every session needs, since every one shares the hook output limit.
+    #[test]
+    fn session_briefing_asks_to_update_changed_facts_and_keep_priority_rare() {
+        assert!(!SESSION_START_HOOK.contains("Use --priority for always-injected facts"));
+        assert!(SESSION_START_HOOK
+            .contains("update its fact (gm_memory_update) instead of adding a contradicting one"));
+        assert!(SESSION_START_HOOK
+            .contains("Use --priority only for the few facts every session needs"));
+        assert!(SESSION_START_HOOK.contains("cut to stay under the hook output limit"));
+    }
+
+    #[test]
+    fn checkpoint_keeps_priority_rare() {
+        assert!(USER_PROMPT_HOOK
+            .contains("Use priority=true only for the few facts every session needs."));
     }
 }

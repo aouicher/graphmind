@@ -63,6 +63,8 @@ Save rules:
 - Use `project=<slug>` for project-specific facts (or the absolute path of the checkout — in a git worktree, its path selects its own graph and the repo's shared memory)
 - Use `global=true` for user preferences, team conventions, cross-project knowledge
 - Keep entries atomic: one fact per entry, clear and reusable
+- When a fact changes, rewrite it (`graphmind memory update <id> --content "<new text>"` or `gm_memory_update`) or delete it; don't add a contradicting fact next to it
+- `--priority` only for the few facts every session needs: priority facts are injected into every session, and the hooks cut their output to stay under the hook output limit
 - Do NOT save ephemeral task progress or things derivable from code/git
 
 ### Layer 3 — Raw files (only when layers 1-2 are insufficient)
