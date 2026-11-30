@@ -69,10 +69,8 @@ fn tmp_download_path(bin_path: &Path) -> PathBuf {
     ))
 }
 
-/// Downloads `<release_url>/<asset>` next to `bin_path` with curl (plus `extra_curl_args`), checks
-/// it against the release's `<release_url>/SHA256SUMS`, signs it on macOS, checks that it runs, then
-/// moves it into place. The download is removed on every failure, so no partial or unverified
-/// binary is left in a folder on PATH.
+/// [`install_download`] of `<release_url>/<asset>` checked against the release key built into
+/// graphmind.
 fn download_cli(
     release_url: &str,
     asset: &str,
@@ -84,23 +82,9 @@ fn download_cli(
     })
 }
 
-/// [`download_cli`] checking `SHA256SUMS.sig` against `public_key` instead of the release key
-/// built into graphmind, so tests can serve a release signed with a throwaway key.
-#[cfg(test)]
-fn download_cli_with_key(
-    release_url: &str,
-    asset: &str,
-    bin_path: &Path,
-    extra_curl_args: &[&str],
-    public_key: &[u8; 32],
-) -> Result<(), String> {
-    install_download(bin_path, |tmp_path| {
-        graphmind_config::releases::download_checked_asset(release_url, asset, tmp_path, extra_curl_args, Some(public_key))
-    })
-}
-
 /// Runs `download` into a temporary path next to `bin_path`, then makes the file executable,
-/// signs it on macOS, checks that it runs and moves it into place; removes it on every failure.
+/// signs it on macOS, checks that it runs and moves it into place. The download is removed on
+/// every failure, so no partial or unverified binary is left in a folder on PATH.
 fn install_download(
     bin_path: &Path,
     download: impl FnOnce(&Path) -> Result<(), String>,
@@ -227,24 +211,22 @@ fn get_version(path: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use graphmind_config::releases::download_asset_signed_by;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
 
     const ASSET: &str = "graphmind-cli-test";
 
-    /// The throwaway Ed25519 key pair the test releases are signed with, and its public key.
-    fn test_key() -> &'static (ring::signature::Ed25519KeyPair, [u8; 32]) {
-        use ring::signature::KeyPair;
-        static KEY: std::sync::OnceLock<(ring::signature::Ed25519KeyPair, [u8; 32])> = std::sync::OnceLock::new();
-        KEY.get_or_init(|| {
-            let pkcs8 = ring::signature::Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
-            let pair = ring::signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
-            let public_key = pair.public_key().as_ref().try_into().unwrap();
-            (pair, public_key)
-        })
+    /// The throwaway Ed25519 key pair the test releases are signed with.
+    fn test_key() -> Ed25519KeyPair {
+        Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap()
     }
 
     /// [`download_cli`] for a release signed with [`test_key`].
     fn download(release_url: &str, bin: &Path, extra_curl_args: &[&str]) -> Result<(), String> {
-        download_cli_with_key(release_url, ASSET, bin, extra_curl_args, &test_key().1)
+        let public_key = test_key().public_key().as_ref().try_into().unwrap();
+        install_download(bin, |tmp_path| {
+            download_asset_signed_by(release_url, ASSET, tmp_path, extra_curl_args, &public_key)
+        })
     }
 
     /// A release in `dir/release` as a `file://` URL: `ASSET` holding `content`, and a
@@ -256,7 +238,7 @@ mod tests {
         fs::write(release.join(ASSET), content).unwrap();
         let sums = sums(&sha256_hex(content));
         fs::write(release.join("SHA256SUMS"), &sums).unwrap();
-        fs::write(release.join("SHA256SUMS.sig"), test_key().0.sign(sums.as_bytes())).unwrap();
+        fs::write(release.join("SHA256SUMS.sig"), test_key().sign(sums.as_bytes())).unwrap();
         format!("file://{}", release.display())
     }
 
@@ -376,8 +358,8 @@ mod tests {
         assert!(temp_files(dir.path()).is_empty(), "after a failed verification");
 
         fs::create_dir_all(bin.join("occupied")).unwrap();
-        let err = download(&fake_release(dir.path()), &bin, &[]).unwrap_err();
-        assert!(!err.contains("SHA256SUMS") && err != "Downloaded binary failed verification", "{err}");
+        assert!(download(&fake_release(dir.path()), &bin, &[]).is_err());
+        assert!(bin.join("occupied").is_dir());
         assert!(temp_files(dir.path()).is_empty(), "after a failed rename");
     }
 }

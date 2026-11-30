@@ -6,16 +6,14 @@ publishes `SHA256SUMS.sig`: the raw 64-byte Ed25519 signature of `SHA256SUMS`.
 
 The desktop app and `graphmind update` check that signature against the public key built into
 graphmind (`RELEASE_PUBLIC_KEY_HEX` in `crates/graphmind-config/src/releases.rs`) before trusting
-`SHA256SUMS`, and refuse the download when `SHA256SUMS.sig` is missing or doesn't verify. While
-that constant is empty, the signature is not checked.
+`SHA256SUMS`, and refuse the download when `SHA256SUMS.sig` is missing or doesn't verify.
 
 The private key never leaves the owner's machine, 1Password and the GitHub secret. During a
 release the CI also writes it, briefly, to a mode-600 file on the runner (removed when the step
 ends), because `openssl` signs from a file.
 
-Once set, `RELEASE_PUBLIC_KEY_HEX` in `crates/graphmind-config/src/releases.rs` is the published
-public key: third parties can verify releases against it (see "Verify a release by hand"). It is
-empty until the owner enables signing; the hex will be published there once set.
+`RELEASE_PUBLIC_KEY_HEX` in `crates/graphmind-config/src/releases.rs` is the published public
+key: third parties can verify releases against it (see "Verify a release by hand").
 
 The CI step reads that constant: when it is set and the `RELEASE_SIGNING_KEY` secret is empty, the
 release job fails instead of publishing unsigned, and the fresh signature is verified against the
