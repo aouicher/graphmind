@@ -82,10 +82,21 @@ fn replace_binary(bin_path: &Path, version: &str, fetch: impl FnOnce(&Path) -> R
     fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o755))
         .map_err(|e| format!("Failed to set permissions: {e}"))?;
 
-    let output = Command::new(&*tmp_path)
-        .arg("--version")
-        .output()
-        .map_err(|e| format!("Cannot execute downloaded binary: {e}"))?;
+    // On Linux, exec fails with ETXTBSY while any process holds the file open for writing. A
+    // child forked by another thread of this process, while that thread still held the file's
+    // write handle, keeps a copy of it until the child itself execs: a few milliseconds at most,
+    // so retry briefly. Locking can't prevent it: any thread that spawns a process can be that
+    // other thread.
+    let mut attempts = 0;
+    let output = loop {
+        match Command::new(&*tmp_path).arg("--version").output() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 50 => {
+                attempts += 1;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            result => break result.map_err(|e| format!("Cannot execute downloaded binary: {e}"))?,
+        }
+    };
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let reason = if stderr.trim().is_empty() { output.status.to_string() } else { stderr.trim().to_string() };
@@ -255,6 +266,27 @@ mod tests {
         })
         .unwrap();
         assert_ne!(first.into_inner(), second.into_inner());
+    }
+
+    #[test]
+    fn a_download_still_open_for_writing_elsewhere_for_a_moment_is_still_installed() {
+        let (_dir, bin) = installed();
+        let writer = RefCell::new(None);
+        replace_binary(&bin, "9.9.9", |path| {
+            download("#!/bin/sh\necho 'graphmind 9.9.9'\n")(path)?;
+            // Stands in for the copy of a write handle that a child forked by another thread keeps
+            // until it execs: on Linux the check's exec fails with ETXTBSY while it is open.
+            let handle = fs::OpenOptions::new().append(true).open(path).map_err(|e| e.to_string())?;
+            *writer.borrow_mut() = Some(std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                drop(handle);
+            }));
+            Ok(())
+        })
+        .unwrap();
+        writer.into_inner().unwrap().join().unwrap();
+
+        assert!(fs::read_to_string(&bin).unwrap().contains("9.9.9"));
     }
 
     #[test]
