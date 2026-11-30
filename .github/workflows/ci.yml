@@ -439,6 +439,21 @@ jobs:
               gh release upload "$TAG" "$DEST" --repo "$REPO" --clobber
             done
           done
+      - name: Publish SHA256SUMS
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.release.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          # One sha256sum line per file uploaded above, under its uploaded name, sorted by name; a
+          # desktop asset that wasn't built is skipped.
+          set -o pipefail
+          shopt -s nullglob
+          cd /tmp
+          sha256sum graphmind-cli-macos-arm64 graphmind-cli-macos-x64 graphmind-cli-linux-x64 graphmind-cli-windows-x64.exe \
+            GraphMind-macos-*.dmg GraphMind-macos-*.app.tar.gz GraphMind-macos-*.app.tar.gz.sig | LC_ALL=C sort -k2 > SHA256SUMS
+          cat SHA256SUMS
+          gh release upload "$TAG" SHA256SUMS --repo "$REPO" --clobber
 
   verify-formula:
     needs: [release, release-assets]

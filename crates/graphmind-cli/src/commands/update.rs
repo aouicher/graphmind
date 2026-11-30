@@ -1,4 +1,5 @@
 use colored::Colorize;
+use graphmind_config::releases::{download_verified_asset, release_download_url, HTTPS_ONLY};
 use graphmind_config::update_crosses_breaking;
 use std::fs;
 #[cfg(unix)]
@@ -36,25 +37,11 @@ fn download_and_replace(version: &str) -> Result<(), String> {
         ));
     };
 
-    let url = format!(
-        "https://github.com/{GITHUB_REPO}/releases/download/v{version}/{asset}"
-    );
-
     println!("  {} v{version} ({asset})...", "Downloading".blue());
 
     let bin_path = get_current_binary_path();
     replace_binary(&bin_path, version, |tmp_path| {
-        let status = Command::new("curl")
-            .args(["-fsSL", "-o"])
-            .arg(tmp_path)
-            .arg(&url)
-            .status()
-            .map_err(|e| format!("Download failed: {e}"))?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err(format!("Failed to download v{version} from {url}"))
-        }
+        download_verified_asset(&release_download_url(version), asset, tmp_path, HTTPS_ONLY)
     })?;
 
     // Remove stale copies in other known locations (e.g. ~/.local/bin from old install.sh default)
