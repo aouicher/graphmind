@@ -202,7 +202,7 @@ pub fn link_worktrees(state: Option<&str>, in_slug: Option<&str>) {
         return;
     };
     let on = state == "on";
-    if Registry::set_link_worktrees(&project.slug, on).is_none() {
+    if !Registry::set_link_worktrees(&project.slug, on) {
         eprintln!("{} Could not update the config for '{}'", "Error:".red().bold(), project.slug);
         std::process::exit(1);
     }

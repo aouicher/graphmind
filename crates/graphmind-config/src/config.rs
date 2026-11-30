@@ -418,7 +418,7 @@ fn mutate_config<R>(f: impl FnOnce(&mut GlobalConfig) -> (R, bool)) -> Option<R>
     })
 }
 
-/// A worktree graphmind registered automatically (it has a primary) whose directory is gone.
+/// A worktree (any project with a `primary`) whose directory is gone.
 fn is_gone_worktree(project: &ProjectConfig) -> bool {
     project.primary.is_some() && !Path::new(&project.path).exists()
 }
@@ -705,8 +705,8 @@ impl Registry {
 
     /// The registered project for `dir`, without registering a new worktree (which
     /// resolving the usual way does): the project containing `dir`, else the main
-    /// project of `dir`'s repo (no `primary`, shortest path, so a monorepo's root beats a
-    /// sub-folder project), else another of its projects.
+    /// project of `dir`'s repo (shortest path, so a monorepo's root beats a sub-folder
+    /// project), else another of its projects.
     pub fn find_without_linking(dir: &Path) -> Option<ProjectConfig> {
         if let Some(project) = Self::find_by_path(&dir.to_string_lossy()) {
             return Some(project);
@@ -717,7 +717,7 @@ impl Registry {
             .projects
             .values()
             .filter(|p| p.repo_id.as_deref() == Some(repo_id.as_str()))
-            .min_by_key(|p| (p.primary.is_some(), p.path.len(), p.slug.clone()))
+            .min_by_key(|p| (p.path.len(), p.slug.clone()))
             .cloned()
     }
 
@@ -734,14 +734,14 @@ impl Registry {
 
     /// Turns automatic worktree registration on or off for `slug`'s repo. Off is
     /// stored on the repo's main project (`slug`'s `primary`, else `slug`); on clears
-    /// it on every project of the repo. Returns the slugs changed (empty: already so),
-    /// or `None` when `slug` isn't registered or the config can't be written.
-    pub fn set_link_worktrees(slug: &str, on: bool) -> Option<Vec<String>> {
+    /// it on every project of the repo. Returns `false` when `slug` isn't registered or the
+    /// config can't be written.
+    pub fn set_link_worktrees(slug: &str, on: bool) -> bool {
         mutate_config(|config| {
             // A project registered before `repo_id` existed would otherwise not count as part of its repo.
             let backfilled = backfill_repo_ids(config);
             let Some(project) = config.projects.get(slug).cloned() else {
-                return (None, backfilled);
+                return (false, backfilled);
             };
             let targets: Vec<String> = if on {
                 config
@@ -761,9 +761,9 @@ impl Registry {
                     p.link_worktrees = on;
                 }
             }
-            (Some(targets.clone()), backfilled || !targets.is_empty())
+            (true, backfilled || !targets.is_empty())
         })
-        .flatten()
+        .unwrap_or(false)
     }
 
     /// The worktrees (projects whose `primary` is `slug`) that share `slug`'s memory.

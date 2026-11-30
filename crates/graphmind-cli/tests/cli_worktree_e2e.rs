@@ -45,6 +45,18 @@ fn init_repo_with_worktree(env: &CliTestEnv) -> (PathBuf, PathBuf) {
     (repo, wt2)
 }
 
+/// A repo at `repo/` registered as `main-wt`, with `packages/api` registered as `api`.
+fn init_monorepo(env: &CliTestEnv) -> PathBuf {
+    let repo = init_repo(env, "repo");
+    std::fs::create_dir_all(repo.join("packages/api")).unwrap();
+    std::fs::write(repo.join("packages/api/api.rs"), "pub fn api_fn() {}\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "api"]);
+    env.run_ok_in(&repo, &["register", ".", "--slug", "main-wt"]);
+    env.run_ok_in(&repo.join("packages/api"), &["register", ".", "--slug", "api"]);
+    repo
+}
+
 fn config(env: &CliTestEnv) -> serde_json::Value {
     let raw = std::fs::read_to_string(env.home.path().join(".graphmind/config.json")).unwrap();
     serde_json::from_str(&raw).unwrap()
@@ -492,18 +504,6 @@ fn link_worktrees_off_leaves_new_worktrees_unregistered() {
 }
 
 #[test]
-fn link_worktrees_off_run_inside_a_new_worktree_does_not_register_it() {
-    let env = CliTestEnv::new();
-    let (repo, wt2) = init_repo_with_worktree(&env);
-    env.run_ok_in(&repo, &["register", ".", "--slug", "main-wt"]);
-
-    let out = env.run_ok_in(&wt2, &["link-worktrees", "off"]);
-    assert!(out.contains("link-worktrees off for main-wt"), "got: {out}");
-    assert_eq!(project_at(&env, &repo).unwrap()["link_worktrees"], false);
-    which_fails_in(&env, &wt2);
-}
-
-#[test]
 fn link_worktrees_opt_out_survives_reregistering_and_can_be_undone() {
     let env = CliTestEnv::new();
     let (repo, wt2) = init_repo_with_worktree(&env);
@@ -546,13 +546,7 @@ fn link_worktrees_off_set_on_a_linked_worktree_applies_to_the_repo() {
 #[test]
 fn link_worktrees_off_on_the_repo_root_covers_a_registered_subfolder() {
     let env = CliTestEnv::new();
-    let repo = init_repo(&env, "repo");
-    std::fs::create_dir_all(repo.join("packages/api")).unwrap();
-    std::fs::write(repo.join("packages/api/api.rs"), "pub fn api_fn() {}\n").unwrap();
-    git(&repo, &["add", "."]);
-    git(&repo, &["commit", "-q", "-m", "api"]);
-    env.run_ok_in(&repo, &["register", ".", "--slug", "main-wt"]);
-    env.run_ok_in(&repo.join("packages/api"), &["register", ".", "--slug", "api"]);
+    let repo = init_monorepo(&env);
     env.run_ok(&["link-worktrees", "off", "--slug", "main-wt"]);
 
     let wt2 = env.home.path().join("wt2");
@@ -585,13 +579,7 @@ fn link_worktrees_toggles_a_repo_whose_main_project_has_no_repo_id_yet() {
 #[test]
 fn link_worktrees_run_in_an_unregistered_worktree_picks_the_repo_root_over_a_subfolder() {
     let env = CliTestEnv::new();
-    let repo = init_repo(&env, "repo");
-    std::fs::create_dir_all(repo.join("packages/api")).unwrap();
-    std::fs::write(repo.join("packages/api/api.rs"), "pub fn api_fn() {}\n").unwrap();
-    git(&repo, &["add", "."]);
-    git(&repo, &["commit", "-q", "-m", "api"]);
-    env.run_ok_in(&repo, &["register", ".", "--slug", "main-wt"]);
-    env.run_ok_in(&repo.join("packages/api"), &["register", ".", "--slug", "api"]);
+    let repo = init_monorepo(&env);
     let wt2 = env.home.path().join("wt2");
     git(&repo, &["worktree", "add", "-q", wt2.to_str().unwrap(), "-b", "feature"]);
 
@@ -600,4 +588,6 @@ fn link_worktrees_run_in_an_unregistered_worktree_picks_the_repo_root_over_a_sub
     assert!(out.contains("link-worktrees off for main-wt"), "got: {out}");
     assert_eq!(project_at(&env, &repo).unwrap()["link_worktrees"], false);
     assert!(project_at(&env, &repo.join("packages/api")).unwrap().get("link_worktrees").is_none());
+    // Running it inside the worktree did not register that worktree.
+    which_fails_in(&env, &wt2);
 }
