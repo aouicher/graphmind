@@ -7,7 +7,11 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ### Changed
 
-- **Memory advice keeps stores small and current.** The SessionStart briefing, the mid-session checkpoint, the MCP server instructions, the `priority` parameters of `gm_memory_add` and `gm_session_analyze`, the `/gm-memory` skill and SKILL.md now ask agents to update a fact that changed instead of adding a contradicting one, and to set priority only on the few facts every session needs, since every priority fact is injected into every session and the hooks cut their output to stay under the hook output limit. The routing wording and the global CLAUDE.md block are unchanged. By @KennethWKZ.
+- **Memory advice keeps stores small and current.** Agents are now told to update a fact that changed instead of adding a contradicting one, and to set priority only on the few facts every session needs, since priority facts are injected into every session. By @KennethWKZ in #207.
+
+### Upgrading
+
+Nothing to do: the hooks and the `/gm-memory` skill reinstall themselves at the first graphmind command.
 
 ## [0.3.11] - 2026-11-30
 
