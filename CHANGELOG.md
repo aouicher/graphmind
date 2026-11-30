@@ -5,6 +5,16 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ## [Unreleased]
 
+## [0.3.15] - 2026-11-30
+
+### Changed
+
+- **No change to how graphmind behaves.** The desktop app's tests now run in CI on every pull request, and a release waits for them. The release public key is now always required to check a download, instead of being skippable when empty, which changes nothing for released builds.
+
+### Upgrading
+
+Nothing to do.
+
 ## [0.3.14] - 2026-11-30
 
 ### Changed
