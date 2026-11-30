@@ -126,7 +126,7 @@ Categories and commands:
 - Architectural decisions → `graphmind memory add "<decision>" --type decision`
 - Patterns/conventions → `--type pattern` or `--type convention`
 - Bugs found or fixed → `--type bug`
-- Critical always-needed facts → add `--priority` (injected every session)
+- Only the few facts every session needs → add `--priority` (injected every session, so each extra one crowds out the others)
 - Cross-project or user-level facts → add `--global`
 
 In a registered project: save without `--global` by default (project-scoped).
@@ -194,5 +194,32 @@ fn gm_block_edited(existing: &str) -> bool {
     match recorded {
         Some(recorded) => recorded != fingerprint,
         None => !STOCK_BLOCK_FINGERPRINTS.contains(&fingerprint.as_str()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A block written by the version that told agents to use `--priority` for critical facts is
+    /// unedited: setup replaces it with the current text, while a block the person changed is kept.
+    #[test]
+    fn a_block_with_the_previous_priority_line_is_replaced_unless_edited() {
+        let previous_line = "- Critical always-needed facts → add `--priority` (injected every session)";
+        let previous = gm_block().replace(
+            "- Only the few facts every session needs → add `--priority` (injected every session, so each extra one crowds out the others)",
+            previous_line,
+        );
+        assert!(previous.contains(previous_line), "the previous line is in the block");
+        // The fingerprint 0.3.12 recorded in the blocks it wrote.
+        assert_eq!(gm_fingerprint(&gm_block_body(&previous)), "9f04d679619395e4");
+        let marked = |block: &str| {
+            let hash = gm_fingerprint(&gm_block_body(block));
+            block.replacen("<!-- GM:START -->", &format!("<!-- GM:START -->\n<!-- GM:HASH:{hash} -->"), 1)
+        };
+
+        assert!(!gm_block_edited(&marked(&previous)));
+        assert!(gm_block_edited(&marked(&previous).replace("Be selective", "Be very selective")));
+        assert!(!gm_block_edited(&gm_block_marked()));
     }
 }
