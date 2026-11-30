@@ -2,6 +2,9 @@
 set -euo pipefail
 
 REPO="aouicher/graphmind"
+# Base URL of the release downloads, one directory per tag. Overridable for tests (e.g. a
+# file:// URL to a local fake release); with an override, neither gh nor a GitHub token is used.
+RELEASE_BASE="${GRAPHMIND_RELEASE_BASE:-https://github.com/${REPO}/releases/download}"
 INSTALL_DIR="${GRAPHMIND_INSTALL_DIR:-$HOME/.local/bin}"
 BINARY="graphmind"
 
@@ -62,10 +65,10 @@ get_latest_version() {
 }
 
 download() {
-    local url="$1" dest="$2" header
-    header="$(auth_header)"
+    local url="$1" dest="$2" header=""
+    [ -z "${GRAPHMIND_RELEASE_BASE:-}" ] && header="$(auth_header)"
 
-    if command -v gh &>/dev/null && gh auth status &>/dev/null; then
+    if [ -z "${GRAPHMIND_RELEASE_BASE:-}" ] && command -v gh &>/dev/null && gh auth status &>/dev/null; then
         local version_tag asset_name
         asset_name="$(basename "$url")"
         version_tag="$(echo "$url" | sed 's|.*/download/\([^/]*\)/.*|\1|')"
@@ -127,11 +130,51 @@ configure_path() {
     fi
 }
 
+sha256_of() {
+    if command -v sha256sum &>/dev/null; then
+        sha256sum "$1" | cut -d' ' -f1
+    else
+        shasum -a 256 "$1" | cut -d' ' -f1
+    fi
+}
+
+# Prints the SHA-256 that the SHA256SUMS file $1 (sha256sum format) lists for asset $2, in
+# lowercase. Fails on a malformed line, on a name listed twice, and when $2 isn't listed.
+expected_sha256() {
+    local sums="$1" asset="$2" line hash name expected="" names=$'\n'
+    while IFS= read -r line || [ -n "$line" ]; do
+        line="${line%$'\r'}"
+        [ -z "$line" ] && continue
+        if [[ "$line" == *"  "* ]]; then
+            hash="${line%%"  "*}" name="${line#*"  "}"
+        elif [[ "$line" == *" *"* ]]; then
+            hash="${line%%" *"*}" name="${line#*" *"}"
+        else
+            hash="" name=""
+        fi
+        if ! [[ "$hash" =~ ^[0-9a-fA-F]{64}$ ]] || [ -z "$name" ]; then
+            echo "Malformed line in the release's SHA256SUMS: ${line}"
+            return 1
+        fi
+        if [[ "$names" == *$'\n'"$name"$'\n'* ]]; then
+            echo "${name} is listed twice in the release's SHA256SUMS"
+            return 1
+        fi
+        names+="${name}"$'\n'
+        [ "$name" = "$asset" ] && expected="$(printf '%s' "$hash" | tr 'A-F' 'a-f')"
+    done < "$sums"
+    if [ -z "$expected" ]; then
+        echo "${asset} is not listed in the release's SHA256SUMS"
+        return 1
+    fi
+    echo "$expected"
+}
+
 TMP_DIR=""
 cleanup() { [ -n "$TMP_DIR" ] && rm -rf "$TMP_DIR"; }
 
 main() {
-    local platform version asset_name download_url
+    local platform version asset_name download_url expected actual
 
     platform="$(detect_platform)"
     info "Detected platform: ${platform}"
@@ -153,13 +196,26 @@ main() {
         x86_64-unknown-linux-gnu) asset_name="graphmind-cli-linux-x64" ;;
         *) error "No prebuilt binary for platform: $platform" ;;
     esac
-    download_url="https://github.com/${REPO}/releases/download/${version}/${asset_name}"
+    download_url="${RELEASE_BASE}/${version}/${asset_name}"
+
+    command -v sha256sum &>/dev/null || command -v shasum &>/dev/null \
+        || error "sha256sum or shasum is required to verify the download"
 
     TMP_DIR="$(mktemp -d)"
     trap cleanup EXIT
 
+    # SHA256SUMS is fetched before the binary, so a release published in between can't pair
+    # one release's checksums with another's binary.
+    download "${RELEASE_BASE}/${version}/SHA256SUMS" "${TMP_DIR}/SHA256SUMS" \
+        || error "Could not download SHA256SUMS for ${version}: this release has no SHA256SUMS: install a release published with checksums or build from source"
+
     info "Downloading ${download_url}"
     download "$download_url" "${TMP_DIR}/${BINARY}" || error "Download failed. Check that release ${version} has a binary for ${platform}"
+
+    expected="$(expected_sha256 "${TMP_DIR}/SHA256SUMS" "$asset_name")" || error "$expected"
+    actual="$(sha256_of "${TMP_DIR}/${BINARY}")"
+    [ "$actual" = "$expected" ] || error "Checksum mismatch for ${asset_name}: expected ${expected}, got ${actual}"
+    info "Checksum verified against SHA256SUMS"
 
     chmod +x "${TMP_DIR}/${BINARY}"
 
