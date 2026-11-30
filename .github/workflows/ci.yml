@@ -429,6 +429,10 @@ jobs:
     if: needs.release.outputs.released == 'true'
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: crates/graphmind-config/src/releases.rs
+          sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -476,16 +480,46 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.release.outputs.tag }}
           REPO: ${{ github.repository }}
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
         run: |
           # One sha256sum line per file uploaded above, under its uploaded name, sorted by name; a
           # desktop asset that wasn't built is skipped.
-          set -o pipefail
+          #
+          # SHA256SUMS.sig: the raw 64-byte Ed25519 signature of SHA256SUMS that the desktop app and
+          # `graphmind update` check against RELEASE_PUBLIC_KEY_HEX in
+          # crates/graphmind-config/src/releases.rs. When that key is set, a missing secret fails the
+          # job, and the fresh signature is verified against the key before anything is uploaded.
+          # SHA256SUMS and its .sig are uploaded together, last.
+          set -euo pipefail
           shopt -s nullglob
+          PUBKEY_HEX="$(sed -n 's/^const RELEASE_PUBLIC_KEY_HEX: &str = "\([0-9a-fA-F]*\)";.*/\1/p' crates/graphmind-config/src/releases.rs)"
+          if [ -n "$PUBKEY_HEX" ] && [ -z "${RELEASE_SIGNING_KEY:-}" ]; then
+            echo "::error::RELEASE_PUBLIC_KEY_HEX is set in releases.rs but the RELEASE_SIGNING_KEY secret is empty: refusing to publish an unsigned release"
+            exit 1
+          fi
           cd /tmp
           sha256sum graphmind-cli-macos-arm64 graphmind-cli-macos-x64 graphmind-cli-linux-x64 graphmind-cli-windows-x64.exe \
             GraphMind-macos-*.dmg GraphMind-macos-*.app.tar.gz GraphMind-macos-*.app.tar.gz.sig | LC_ALL=C sort -k2 > SHA256SUMS
           cat SHA256SUMS
-          gh release upload "$TAG" SHA256SUMS --repo "$REPO" --clobber
+          if [ -z "${RELEASE_SIGNING_KEY:-}" ]; then
+            echo "::notice::RELEASE_SIGNING_KEY is not set and no public key is embedded: SHA256SUMS is published without SHA256SUMS.sig"
+            gh release upload "$TAG" SHA256SUMS --repo "$REPO" --clobber
+            exit 0
+          fi
+          umask 077
+          KEY_FILE="$(mktemp)"
+          trap 'rm -f "$KEY_FILE" SHA256SUMS.pub.pem' EXIT
+          printf '%s\n' "$RELEASE_SIGNING_KEY" > "$KEY_FILE"
+          unset RELEASE_SIGNING_KEY
+          openssl pkeyutl -sign -inkey "$KEY_FILE" -rawin -in SHA256SUMS -out SHA256SUMS.sig
+          test "$(stat -c %s SHA256SUMS.sig)" -eq 64
+          if [ -n "$PUBKEY_HEX" ]; then
+            { printf '%s' 302a300506032b6570032100; printf '%s' "$PUBKEY_HEX"; } | xxd -r -p > SHA256SUMS.pub.der
+            openssl pkey -pubin -inform DER -in SHA256SUMS.pub.der -out SHA256SUMS.pub.pem
+            rm -f SHA256SUMS.pub.der
+            openssl pkeyutl -verify -pubin -inkey SHA256SUMS.pub.pem -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig
+          fi
+          gh release upload "$TAG" SHA256SUMS SHA256SUMS.sig --repo "$REPO" --clobber
 
   verify-formula:
     needs: [release, release-assets]

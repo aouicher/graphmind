@@ -1936,6 +1936,7 @@ dependencies = [
  "chrono",
  "dirs 5.0.1",
  "fs4",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",

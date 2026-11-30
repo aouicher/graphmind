@@ -87,6 +87,20 @@ gh release download "$VERSION" --repo "$REPO" -D "$DL" \
 
 check "downloaded assets match SHA256SUMS" sh -c "cd '$DL' && shasum -a 256 -c SHA256SUMS --ignore-missing"
 
+# The release key, when set in graphmind: a release without SHA256SUMS.sig is then a failure.
+# This only checks that the .sig is 64 bytes, not that it verifies (see scripts/release-key.md).
+KEY_HEX="$(sed -n 's/^const RELEASE_PUBLIC_KEY_HEX: &str = "\([0-9a-fA-F]*\)";.*/\1/p' "$REPO_ROOT/crates/graphmind-config/src/releases.rs")"
+if grep -qxF SHA256SUMS.sig <<<"$ASSETS"; then
+    gh release download "$VERSION" --repo "$REPO" -D "$DL" -p SHA256SUMS.sig >/dev/null 2>&1
+    sig_size="$(wc -c < "$DL/SHA256SUMS.sig" 2>/dev/null | tr -d ' ')"
+    if [ "$sig_size" = 64 ]; then ok "SHA256SUMS.sig is 64 bytes (its signature is not verified here)"
+    else ko "SHA256SUMS.sig is ${sig_size:-missing}, not 64 bytes"; fi
+elif [ -n "$KEY_HEX" ]; then
+    ko "SHA256SUMS.sig missing from the release, but the release key is set in releases.rs"
+else
+    skip "SHA256SUMS.sig" "not published: the release signing key is not set"
+fi
+
 if [ -f "$DL/latest.json" ]; then
     expect "updater latest.json announces $BARE" "\"$BARE\"" "$(jq -r .version "$DL/latest.json" | sed 's/^/"/;s/$/"/')"
     for platform in darwin-aarch64 darwin-x86_64; do
