@@ -205,6 +205,7 @@ mod tests {
     /// unedited: setup replaces it with the current text, while a block the person changed is kept.
     #[test]
     fn a_block_with_the_previous_priority_line_is_replaced_unless_edited() {
+        assert!(gm_block().contains("Only the few facts every session needs → add `--priority`"));
         let previous_line = "- Critical always-needed facts → add `--priority` (injected every session)";
         let previous = gm_block().replace(
             "- Only the few facts every session needs → add `--priority` (injected every session, so each extra one crowds out the others)",
