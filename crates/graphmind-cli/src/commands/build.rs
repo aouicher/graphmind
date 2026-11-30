@@ -2,6 +2,7 @@ use graphmind_config::{paths, Registry};
 use super::resolve_project_slug;
 use graphmind_config::config::{EmbeddingMode, load_config};
 use colored::Colorize;
+use std::cell::OnceCell;
 use graphmind_db::builder::{is_indexed_name, script_language, BuildOptions, BuildResult, GraphBuilder};
 use graphmind_db::queries::{GraphQueries, SymbolRow};
 use graphmind_db::schema::init_database;
@@ -659,11 +660,14 @@ fn is_watched(path: &Path, root: &Path, was_indexed: impl Fn(&Path) -> bool) -> 
     if in_excluded_dir(path, root) {
         return false;
     }
+    let is_dotfile = path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'));
+    if is_dotfile {
+        return false;
+    }
     if path.file_name().is_some_and(|n| is_indexed_name(&n.to_string_lossy())) {
         return true;
     }
-    let is_dotfile = path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'));
-    if path.extension().is_some() || is_dotfile {
+    if path.extension().is_some() {
         return false;
     }
     match std::fs::symlink_metadata(path) {
@@ -706,22 +710,23 @@ fn watch_project(slug: &str) {
 
     let root = PathBuf::from(&project.path);
     // An extensionless file that can't be read as a script any more (deleted, or its `#!` line
-    // gone) counts when the graph has it. The database opens on first use, once.
+    // gone) counts when the graph has it. Each batch of events opens the database on first
+    // use, at most once, so a `build --reset` between batches never leaves a stale handle.
     let graph_db_path = paths::graph_db_path(slug);
-    let graph_db = std::cell::OnceCell::new();
-    let was_indexed = |path: &Path| -> bool {
-        let Ok(rel) = path.strip_prefix(&project.path) else { return false };
-        let db = graph_db.get_or_init(|| {
-            init_database(&graph_db_path.to_string_lossy())
-                .map_err(|e| eprintln!("{} Cannot open the graph database: {}", "Error:".red().bold(), e))
-                .ok()
-        });
-        db.as_ref().is_some_and(|db| GraphQueries::new(db).is_indexed_file(&rel.to_string_lossy()))
-    };
 
     loop {
         match rx.recv() {
             Ok(Ok(events)) => {
+                let graph_db = OnceCell::new();
+                let was_indexed = |path: &Path| -> bool {
+                    let Ok(rel) = path.strip_prefix(&project.path) else { return false };
+                    let db = graph_db.get_or_init(|| {
+                        init_database(&graph_db_path.to_string_lossy())
+                            .map_err(|e| eprintln!("{} Cannot open the graph database: {}", "Error:".red().bold(), e))
+                            .ok()
+                    });
+                    db.as_ref().is_some_and(|db| GraphQueries::new(db).is_indexed_file(&rel.to_string_lossy()))
+                };
                 let changed: Vec<PathBuf> = events.iter()
                     .filter(|e| e.kind == DebouncedEventKind::Any)
                     .map(|e| e.path.clone())
@@ -818,7 +823,9 @@ mod watch_tests {
         let was_script = |p: &Path| p.ends_with("tool") || p.ends_with("NOTES");
         assert!(is_watched(&dir.path().join("tool"), dir.path(), was_script));
         assert!(is_watched(&dir.path().join("NOTES"), dir.path(), was_script));
-        // The build skips dotfiles, so a change to one never starts a rebuild.
+        // The build skips dotfiles, so a change to one never starts a rebuild, even one named
+        // with an indexed extension.
+        assert!(!is_watched(&write(".eslintrc.yml", "root: true\n"), dir.path(), never));
         assert!(!is_watched(&write(".envrc", "#!/bin/sh\n"), dir.path(), never));
         // A folder named like a script isn't a file.
         std::fs::create_dir(dir.path().join("bin")).unwrap();

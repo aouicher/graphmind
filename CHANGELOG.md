@@ -8,6 +8,8 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 ### Added
 
 - **Shell scripts without an extension are indexed.** A file with no extension whose first line is a `sh`, `bash`, `zsh`, `dash` or `ksh` shebang, directly or through `env`, is now indexed as bash: a repo's own CLI script, `bin/deploy` and the like. Before, only the extension (or a known name such as `Dockerfile`) decided, so such scripts were never in the graph. `graphmind build --watch` now rebuilds one when it changes and drops it when it's deleted. The next build picks existing scripts up.
+- **`graphmind build --watch` rebuilds when a `Dockerfile` changes.** A file known by name, not only by extension, now counts as a change worth a rebuild.
+- **An extensionless script that loses its `#!` line leaves the graph.** The next `build --watch` rebuild drops its symbols, edges and file entry, instead of keeping the stale ones.
 
 ### Fixed
 

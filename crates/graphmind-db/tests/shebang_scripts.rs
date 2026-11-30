@@ -93,3 +93,27 @@ fn an_extensionless_fifo_neither_blocks_nor_is_indexed() {
     assert!(has(&rows, "run", "run_fn"), "{rows:?}");
     assert!(rows.iter().all(|(f, _)| f != "pipe"), "{rows:?}");
 }
+
+/// A script that loses its `#!` line leaves the graph on the next build of that file alone, as
+/// `build --watch` runs it: its symbols, edges and file row are gone.
+#[test]
+fn a_script_that_loses_its_shebang_leaves_the_graph_on_an_only_files_build() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("work");
+    let project = dir.path().join("proj");
+    std::fs::create_dir_all(project.join("bin")).unwrap();
+    std::fs::write(project.join("bin/tool"), "#!/bin/bash\nhelper() { :; }\nrun_tool() {\n  helper\n}\n").unwrap();
+    let rows = build_and_list(&work, &project);
+    assert!(has(&rows, "bin/tool", "run_tool"), "{rows:?}");
+
+    std::fs::write(project.join("bin/tool"), "helper() { :; }\nrun_tool() {\n  helper\n}\n").unwrap();
+    let mut builder = GraphBuilder::new(&work.join("graph.db").to_string_lossy(), &work.join("cache").to_string_lossy());
+    let options = BuildOptions { only_files: Some(vec!["bin/tool".to_string()]), ..Default::default() };
+    builder.build(&project.to_string_lossy(), &options);
+
+    let conn = rusqlite::Connection::open(work.join("graph.db")).unwrap();
+    let count = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+    assert_eq!(count("SELECT COUNT(*) FROM symbols WHERE file = 'bin/tool'"), 0);
+    assert_eq!(count("SELECT COUNT(*) FROM edges WHERE file = 'bin/tool'"), 0);
+    assert_eq!(count("SELECT COUNT(*) FROM files WHERE path = 'bin/tool'"), 0);
+}
