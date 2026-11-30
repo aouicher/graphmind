@@ -100,6 +100,24 @@ jobs:
           done
           exit $missing
 
+  # The desktop crate builds against Tauri, which needs the macOS SDK (or the
+  # webkit2gtk libraries on Linux), so it is checked here instead of in
+  # rust-check. Its tests don't need the frontend build.
+  desktop-test:
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true' && github.event.pull_request.draft != true
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: desktop-test
+      - run: cargo clippy -p graphmind-desktop --all-targets -- -D warnings
+      - run: cargo test -p graphmind-desktop --lib
+
   integration:
     runs-on: ubuntu-latest
     needs: [rust-check]
@@ -357,7 +375,7 @@ jobs:
   # To resume after a failure, re-run the failed jobs (only within a day, the artifact retention);
   # otherwise re-run the whole workflow, which replaces the draft.
   release:
-    needs: [rust-check, verify-tag-on-main, integration, e2e-setup, e2e-cli, rust-build, desktop-build]
+    needs: [rust-check, desktop-test, verify-tag-on-main, integration, e2e-setup, e2e-cli, rust-build, desktop-build]
     if: needs.verify-tag-on-main.outputs.on_main == 'true'
     runs-on: ubuntu-latest
     outputs:
