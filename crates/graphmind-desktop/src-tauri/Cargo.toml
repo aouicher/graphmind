@@ -27,6 +27,7 @@ notify = "7"
 notify-debouncer-mini = "0.5"
 chrono = "0.4"
 dirs = "5"
+which = "6"
 rusqlite = { version = "0.32", features = ["bundled"] }
 
 [dev-dependencies]

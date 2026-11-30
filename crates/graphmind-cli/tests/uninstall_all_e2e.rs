@@ -8,6 +8,8 @@
 ///
 /// Run with:
 ///   cargo test -p graphmind-cli --test uninstall_all_e2e -- --test-threads=1
+mod common;
+
 use graphmind_cli::commands::claude_hook::{install_hook, uninstall_hook};
 use graphmind_cli::commands::install_skill::{install_skill, uninstall_skill};
 use graphmind_cli::commands::setup::{
@@ -17,26 +19,7 @@ use graphmind_cli::commands::setup::{
 };
 use serde_json::{json, Value};
 use std::fs;
-use std::sync::Mutex;
-
-// Serialize all tests — HOME is process-wide.
-static TEST_LOCK: Mutex<()> = Mutex::new(());
-
-/// Helper: create a fresh temp HOME, point `HOME` at it, run `f`, then drop. PATH holds only the
-/// system directories, so the `claude` and `opencode` installed on the machine running the tests
-/// are never used.
-fn with_home<F: FnOnce(&std::path::Path)>(f: F) {
-    let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = tempfile::tempdir().unwrap();
-    unsafe {
-        std::env::set_var("HOME", dir.path());
-        std::env::set_var("PATH", "/usr/bin:/bin");
-        // Claude Code's config would move there, out of the temp HOME.
-        std::env::remove_var("CLAUDE_CONFIG_DIR");
-    }
-    f(dir.path());
-    // dir dropped here — content cleaned up, HOME still points at it but that's harmless.
-}
+use common::with_home;
 
 // ---------------------------------------------------------------------------
 // 1. Shell PATH — removes only the graphmind line, unrelated content survives
@@ -101,6 +84,23 @@ fn uninstall_shell_path_noop_when_absent() {
 
         let final_content = fs::read_to_string(&zshrc).unwrap();
         assert_eq!(final_content, content, "file without graphmind line should be untouched");
+    });
+}
+
+/// An unmarked `~/.graphmind/bin` PATH line in `.bash_profile` is removed after a backup, and the
+/// blank line it leaves is collapsed.
+#[test]
+fn uninstall_shell_path_removes_the_desktop_apps_bash_profile_line() {
+    with_home(|home| {
+        let bash_profile = home.join(".bash_profile");
+        let legacy = format!("export PATH=\"{}:$PATH\"", home.join(".graphmind").join("bin").display());
+        let original = format!("export EDITOR=vim\n\n{legacy}\n\nexport FOO=bar\n");
+        fs::write(&bash_profile, &original).unwrap();
+
+        uninstall_shell_path();
+
+        assert_eq!(fs::read_to_string(&bash_profile).unwrap(), "export EDITOR=vim\n\nexport FOO=bar\n");
+        assert_eq!(common::backups(&bash_profile), vec![original.into_bytes()]);
     });
 }
 

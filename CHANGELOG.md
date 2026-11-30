@@ -29,6 +29,17 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 - **Files the parser refuses are named and forgotten.** If the parser can't handle a file, the build prints `Skipped <path>: <error>`, counts it as skipped and removes its earlier records, like a non-UTF-8 file; before, it kept its old symbols without their outgoing edges.
 - **Unreadable files keep their data.** A file that can't be read (permissions, I/O error) is skipped with a warning and keeps what the graph already has for it, like a folder that can't be read.
 - **When the skip line is printed.** For minified, non-UTF-8 and refused files, an incremental build prints the `Skipped` line only when it tried to remove the file's earlier records; `graphmind build --full` prints it every time. A file that is forgotten and later becomes valid again gets its incoming edges back at the next `graphmind build --full`.
+- The desktop app installs graphmind to `~/.local/bin`, like the install script, instead of `~/.graphmind/bin`. Thanks @KennethWKZ.
+- The desktop app installs graphmind only when it finds none; a graphmind it already finds (Homebrew's included) is left alone.
+- The desktop app no longer edits your shell profiles; `graphmind setup` puts the install folder on PATH.
+- The desktop app no longer creates a `/usr/local/bin` symlink.
+- App commands that run graphmind now fail with "graphmind CLI not found: install it with Update CLI in Settings" when no CLI is installed, instead of running `graphmind` blindly.
+- A failed download no longer leaves `graphmind.tmp` behind.
+- The desktop app downloads the CLI over https only.
+- A folder or a non-executable file named `graphmind` no longer counts as an installed CLI.
+- Relative PATH entries are ignored when looking for an installed CLI.
+- `graphmind setup` now also removes the `~/.graphmind/bin` PATH line from `.bash_profile`, where desktop app versions up to 0.3.9 could add it, when `~/.graphmind/bin/graphmind` does not exist. Thanks @KennethWKZ.
+- `graphmind uninstall all` now also removes the `~/.graphmind/bin` PATH line from `.bash_profile`, whether or not `~/.graphmind/bin/graphmind` exists.
 
 ## [0.3.9] - 2026-11-27
 
