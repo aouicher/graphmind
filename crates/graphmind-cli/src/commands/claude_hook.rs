@@ -145,7 +145,7 @@ if [ -n "$RECENT_MEM" ]; then
   MSG="$MSG${NL}${NL}Recent memories:${NL}$RECENT_MEM"
 fi
 
-MSG="$MSG${NL}${NL}Auto-memory is ON: save decisions/patterns/conventions via gm_memory_add. Use --priority for always-injected facts. Recall via gm_memory_search."
+MSG="$MSG${NL}${NL}Auto-memory is ON: save decisions/patterns/conventions via gm_memory_add. When the user changes or corrects a decision, update its fact (gm_memory_update) instead of adding a contradicting one. Use --priority only for the few facts every session needs: they are injected into every session, so each extra one crowds out the others. Recall via gm_memory_search."
 
 if [ ${#MSG} -gt $MAX_CHARS ]; then
   MSG="${MSG:0:$MAX_CHARS}${NL}[graphmind: cut to fit the hook output limit]"
@@ -220,7 +220,7 @@ TURN_COUNT=$(( $(cat "$STATE_DIR/turns" 2>/dev/null || echo 0) + 1 ))
 echo "$TURN_COUNT" > "$STATE_DIR/turns"
 CHECKPOINT_MSG=""
 if [ $((TURN_COUNT % 10)) -eq 0 ]; then
-  CHECKPOINT_MSG="[graphmind checkpoint — prompt $TURN_COUNT] Review the last 10 prompts. Call gm_session_analyze with an array of facts (decisions, conventions, bugs, constraints) that emerged — it batch-saves and deduplicates in one call. Use priority=true for facts needed every session."
+  CHECKPOINT_MSG="[graphmind checkpoint — prompt $TURN_COUNT] Review the last 10 prompts. Call gm_session_analyze with an array of facts (decisions, conventions, bugs, constraints) that emerged — it batch-saves and deduplicates in one call. Use priority=true only for the few facts every session needs."
 fi
 
 # --- Priority memories: SessionStart already showed them. Add only new ones (by id). ---
@@ -679,5 +679,20 @@ mod settings_tests {
                 "Stop": [{"matcher": "*", "hooks": [{"type": "command", "command": "/h/my-graphmind-notes.sh"}]}]
             })
         );
+    }
+}
+
+#[cfg(test)]
+mod memory_advice_tests {
+    use super::*;
+
+    /// Each hook that mentions priority keeps it for the few facts every session needs, and the
+    /// briefing tells agents to update a changed fact rather than add a contradicting one.
+    #[test]
+    fn hooks_keep_priority_for_few_facts_and_brief_on_updates() {
+        for (name, script) in [("SessionStart", SESSION_START_HOOK), ("UserPromptSubmit", USER_PROMPT_HOOK)] {
+            assert!(!script.contains("priority") || script.contains("few"), "{name} hook");
+        }
+        assert!(SESSION_START_HOOK.contains("gm_memory_update"));
     }
 }

@@ -5,6 +5,14 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ## [Unreleased]
 
+### Changed
+
+- **Memory advice keeps stores small and current.** Agents are now told to update a fact that changed instead of adding a contradicting one, and to set priority only on the few facts every session needs, since priority facts are injected into every session. By @KennethWKZ in #207.
+
+### Upgrading
+
+Nothing to do: the hooks and the `/gm-memory` skill reinstall themselves at the first graphmind command.
+
 ## [0.3.11] - 2026-11-30
 
 ### Changed
