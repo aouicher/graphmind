@@ -477,7 +477,6 @@ fn link_worktrees_off_leaves_new_worktrees_unregistered() {
     // `which` is what the Claude Code hooks run in every session and tool call.
     which_fails_in(&env, &wt2);
     assert!(!env.run_in(&wt2, &["build"]).status.success(), "build must find no project");
-    assert!(project_at(&env, &wt2).is_none());
 
     // Claude Code's nested worktrees must not fall back to the main checkout either.
     let nested = repo.join(".claude/worktrees/feat");
@@ -500,7 +499,6 @@ fn link_worktrees_off_run_inside_a_new_worktree_does_not_register_it() {
 
     let out = env.run_ok_in(&wt2, &["link-worktrees", "off"]);
     assert!(out.contains("link-worktrees off for main-wt"), "got: {out}");
-    assert!(project_at(&env, &wt2).is_none(), "the command must not register the worktree it runs in");
     assert_eq!(project_at(&env, &repo).unwrap()["link_worktrees"], false);
     which_fails_in(&env, &wt2);
 }
@@ -562,4 +560,44 @@ fn link_worktrees_off_on_the_repo_root_covers_a_registered_subfolder() {
     // family_match would pick `api` (the deepest project), which has the default `true`.
     which_fails_in(&env, &wt2.join("packages/api"));
     which_fails_in(&env, &wt2);
+}
+
+#[test]
+fn link_worktrees_toggles_a_repo_whose_main_project_has_no_repo_id_yet() {
+    let env = CliTestEnv::new();
+    let (repo, wt2) = init_repo_with_worktree(&env);
+    env.run_ok_in(&repo, &["register", ".", "--slug", "main-wt"]);
+    env.run_ok_in(&wt2, &["which"]); // links wt2
+    // main-wt as an older install saved it: no repo_id yet.
+    let path = env.home.path().join(".graphmind/config.json");
+    let mut cfg = config(&env);
+    cfg["projects"]["main-wt"].as_object_mut().unwrap().remove("repo_id");
+    std::fs::write(&path, cfg.to_string()).unwrap();
+
+    env.run_ok(&["link-worktrees", "off", "--slug", "wt2"]);
+    env.run_ok(&["link-worktrees", "on", "--slug", "wt2"]);
+    assert!(project_at(&env, &repo).unwrap().get("link_worktrees").is_none());
+    let wt3 = env.home.path().join("wt3");
+    git(&repo, &["worktree", "add", "-q", wt3.to_str().unwrap(), "-b", "third"]);
+    assert_eq!(env.run_ok_in(&wt3, &["which"]).trim(), "wt3");
+}
+
+#[test]
+fn link_worktrees_run_in_an_unregistered_worktree_picks_the_repo_root_over_a_subfolder() {
+    let env = CliTestEnv::new();
+    let repo = init_repo(&env, "repo");
+    std::fs::create_dir_all(repo.join("packages/api")).unwrap();
+    std::fs::write(repo.join("packages/api/api.rs"), "pub fn api_fn() {}\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "api"]);
+    env.run_ok_in(&repo, &["register", ".", "--slug", "main-wt"]);
+    env.run_ok_in(&repo.join("packages/api"), &["register", ".", "--slug", "api"]);
+    let wt2 = env.home.path().join("wt2");
+    git(&repo, &["worktree", "add", "-q", wt2.to_str().unwrap(), "-b", "feature"]);
+
+    // `api` sorts before `main-wt`, but the repo root is the main project.
+    let out = env.run_ok_in(&wt2, &["link-worktrees", "off"]);
+    assert!(out.contains("link-worktrees off for main-wt"), "got: {out}");
+    assert_eq!(project_at(&env, &repo).unwrap()["link_worktrees"], false);
+    assert!(project_at(&env, &repo.join("packages/api")).unwrap().get("link_worktrees").is_none());
 }

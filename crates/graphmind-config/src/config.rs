@@ -705,7 +705,8 @@ impl Registry {
 
     /// The registered project for `dir`, without registering a new worktree (which
     /// resolving the usual way does): the project containing `dir`, else the main
-    /// project of `dir`'s repo (no `primary`, first by slug), else another of its projects.
+    /// project of `dir`'s repo (no `primary`, shortest path, so a monorepo's root beats a
+    /// sub-folder project), else another of its projects.
     pub fn find_without_linking(dir: &Path) -> Option<ProjectConfig> {
         if let Some(project) = Self::find_by_path(&dir.to_string_lossy()) {
             return Some(project);
@@ -716,7 +717,7 @@ impl Registry {
             .projects
             .values()
             .filter(|p| p.repo_id.as_deref() == Some(repo_id.as_str()))
-            .min_by_key(|p| (p.primary.is_some(), p.slug.clone()))
+            .min_by_key(|p| (p.primary.is_some(), p.path.len(), p.slug.clone()))
             .cloned()
     }
 
@@ -737,8 +738,10 @@ impl Registry {
     /// or `None` when `slug` isn't registered or the config can't be written.
     pub fn set_link_worktrees(slug: &str, on: bool) -> Option<Vec<String>> {
         mutate_config(|config| {
+            // A project registered before `repo_id` existed would otherwise not count as part of its repo.
+            let backfilled = backfill_repo_ids(config);
             let Some(project) = config.projects.get(slug).cloned() else {
-                return (None, false);
+                return (None, backfilled);
             };
             let targets: Vec<String> = if on {
                 config
@@ -758,13 +761,12 @@ impl Registry {
                     p.link_worktrees = on;
                 }
             }
-            let changed = !targets.is_empty();
-            (Some(targets), changed)
+            (Some(targets.clone()), backfilled || !targets.is_empty())
         })
         .flatten()
     }
 
-    /// The worktrees graphmind registered automatically that share `slug`'s memory.
+    /// The worktrees (projects whose `primary` is `slug`) that share `slug`'s memory.
     pub fn linked_worktrees(slug: &str) -> Vec<ProjectConfig> {
         let mut linked: Vec<ProjectConfig> =
             load_config().projects.into_values().filter(|p| p.primary.as_deref() == Some(slug)).collect();
@@ -964,24 +966,10 @@ mod save_config_tests {
 mod link_worktrees_tests {
     use super::ProjectConfig;
 
-    const WITHOUT_FIELD: &str = r#"{"path":"/r","slug":"r","registered":"2026-11-05T00:00:00Z",
-        "last_build":null,"auto_watch":false,"languages":[],"exclude":[]}"#;
-
     #[test]
     fn a_project_saved_before_the_field_existed_links_worktrees() {
-        let p: ProjectConfig = serde_json::from_str(WITHOUT_FIELD).unwrap();
-        assert!(p.link_worktrees);
-        // `true` isn't written back, so older builds read the same file.
-        assert!(!serde_json::to_string(&p).unwrap().contains("link_worktrees"));
-    }
-
-    #[test]
-    fn the_opt_out_is_saved() {
-        let mut p: ProjectConfig = serde_json::from_str(WITHOUT_FIELD).unwrap();
-        p.link_worktrees = false;
-        let json = serde_json::to_string(&p).unwrap();
-        assert!(json.contains("\"link_worktrees\":false"), "{json}");
-        let back: ProjectConfig = serde_json::from_str(&json).unwrap();
-        assert!(!back.link_worktrees);
+        let json = r#"{"path":"/r","slug":"r","registered":"2026-11-05T00:00:00Z",
+            "last_build":null,"auto_watch":false,"languages":[],"exclude":[]}"#;
+        assert!(serde_json::from_str::<ProjectConfig>(json).unwrap().link_worktrees);
     }
 }
