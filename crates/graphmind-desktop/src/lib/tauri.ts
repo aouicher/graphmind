@@ -128,7 +128,6 @@ export const api = {
   installCli: () => invoke<CliStatus>("install_cli"),
   checkCliUpdate: () => invoke<UpdateInfo>("check_cli_update"),
   updateCli: () => invoke<CliStatus>("update_cli"),
-  getCliPath: () => invoke<string>("get_cli_path"),
   getGraphData: (slug: string, fileFilter?: string, kindFilter?: string, languageFilter?: string, limit?: number) =>
     invoke<GraphData>("get_graph_data", { slug, fileFilter: fileFilter || null, kindFilter: kindFilter || null, languageFilter: languageFilter || null, limit: limit || null }),
   getExcludes: (slug?: string) => invoke<ExcludeSettings>("get_excludes", { slug: slug || null }),

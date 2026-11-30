@@ -2,7 +2,7 @@ use crate::types::CliStatus;
 use graphmind_config::paths::home_dir;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[tauri::command]
 pub fn check_cli_installed() -> CliStatus {
@@ -28,15 +28,13 @@ pub fn check_cli_installed() -> CliStatus {
 /// `graphmind update` (`update_cli`).
 #[tauri::command]
 pub async fn install_cli() -> Result<CliStatus, String> {
-    let found = check_cli_installed();
-    if found.installed {
-        return Ok(found);
+    if super::updater::find_graphmind_binary().is_some() {
+        return Ok(check_cli_installed());
     }
 
-    let bin_path = home_dir().join(".local").join("bin").join("graphmind");
-    if let Some(parent) = bin_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
+    let bin_dir = home_dir().join(".local").join("bin");
+    fs::create_dir_all(&bin_dir).map_err(|e| e.to_string())?;
+    let bin_path = bin_dir.join("graphmind");
 
     let asset = if cfg!(target_arch = "aarch64") {
         "graphmind-cli-macos-arm64"
@@ -48,7 +46,7 @@ pub async fn install_cli() -> Result<CliStatus, String> {
         "https://github.com/aouicher/graphmind/releases/latest/download/{asset}"
     );
 
-    download_cli(&url, &bin_path)?;
+    download_cli(&url, &bin_path, HTTPS_ONLY)?;
 
     // Re-sign on macOS to avoid Gatekeeper issues
     #[cfg(target_os = "macos")]
@@ -74,13 +72,25 @@ pub async fn install_cli() -> Result<CliStatus, String> {
     })
 }
 
-/// Downloads `url` next to `bin_path`, checks that it runs, then moves it into place. The
-/// download is removed on every failure, so no partial binary is left in a folder on PATH.
-fn download_cli(url: &str, bin_path: &Path) -> Result<(), String> {
-    let tmp_path = bin_path.with_extension("tmp");
+/// The curl options for the release download: https only, including after redirects, and TLS 1.2
+/// or newer.
+const HTTPS_ONLY: &[&str] = &["--proto", "=https", "--proto-redir", "=https", "--tlsv1.2"];
+
+/// The temporary download next to `bin_path`; the process id keeps two installs from sharing it.
+fn tmp_download_path(bin_path: &Path) -> PathBuf {
+    bin_path.with_file_name(format!("graphmind.tmp.{}", std::process::id()))
+}
+
+/// Downloads `url` next to `bin_path` with curl (plus `extra_curl_args`), checks that it runs,
+/// then moves it into place. The download is removed on every failure, so no partial binary is
+/// left in a folder on PATH.
+fn download_cli(url: &str, bin_path: &Path, extra_curl_args: &[&str]) -> Result<(), String> {
+    let tmp_path = tmp_download_path(bin_path);
     let result = (|| {
         let status = std::process::Command::new("curl")
-            .args(["-fsSL", "-o"])
+            .args(["-fsSL"])
+            .args(extra_curl_args)
+            .arg("-o")
             .arg(&tmp_path)
             .arg(url)
             .status()
@@ -104,11 +114,6 @@ fn download_cli(url: &str, bin_path: &Path) -> Result<(), String> {
         fs::remove_file(&tmp_path).ok();
     }
     result
-}
-
-#[tauri::command]
-pub fn get_cli_path() -> Result<String, String> {
-    super::updater::require_graphmind_binary().map(|path| path.to_string_lossy().into_owned())
 }
 
 #[derive(serde::Serialize)]
@@ -213,10 +218,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("graphmind");
 
-        download_cli(&fake_release(dir.path()), &bin).unwrap();
+        download_cli(&fake_release(dir.path()), &bin, &[]).unwrap();
 
         assert_eq!(get_version(&bin).as_deref(), Some("9.9.9"));
-        assert!(!bin.with_extension("tmp").exists());
+        assert!(!tmp_download_path(&bin).exists());
     }
 
     /// Every failure removes the download: a download that fails, a binary that doesn't run, and
@@ -225,19 +230,19 @@ mod tests {
     fn download_cli_leaves_no_temp_file_when_it_fails() {
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("graphmind");
-        let tmp = bin.with_extension("tmp");
+        let tmp = tmp_download_path(&bin);
 
         let missing = format!("file://{}", dir.path().join("missing").display());
-        assert!(download_cli(&missing, &bin).is_err());
+        assert!(download_cli(&missing, &bin, &[]).is_err());
         assert!(!tmp.exists(), "after a failed download");
 
         let not_a_binary = dir.path().join("not-a-binary");
         fs::write(&not_a_binary, "not a binary").unwrap();
-        assert!(download_cli(&format!("file://{}", not_a_binary.display()), &bin).is_err());
+        assert!(download_cli(&format!("file://{}", not_a_binary.display()), &bin, &[]).is_err());
         assert!(!tmp.exists(), "after a failed verification");
 
         fs::create_dir_all(bin.join("occupied")).unwrap();
-        assert!(download_cli(&fake_release(dir.path()), &bin).is_err());
+        assert!(download_cli(&fake_release(dir.path()), &bin, &[]).is_err());
         assert!(!tmp.exists(), "after a failed rename");
     }
 }

@@ -50,7 +50,6 @@ pub fn run() {
             commands::setup::install_cli,
             commands::setup::check_cli_update,
             commands::setup::update_cli,
-            commands::setup::get_cli_path,
             commands::graph::get_graph_data,
             commands::settings::get_excludes,
             commands::settings::set_global_excludes,

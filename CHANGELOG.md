@@ -7,7 +7,11 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ### Fixed
 
-- When it finds no graphmind, the desktop app installs one to `~/.local/bin`, like the install script, instead of `~/.graphmind/bin`; one it finds (Homebrew's included) is left alone, and a failed download no longer leaves `graphmind.tmp` behind. Thanks @KennethWKZ.
+- The desktop app installs graphmind to `~/.local/bin`, like the install script, instead of `~/.graphmind/bin`, and only when it finds none. Thanks @KennethWKZ.
+- A graphmind the desktop app already finds (Homebrew's included) is left alone.
+- A failed download no longer leaves `graphmind.tmp` behind.
+- The desktop app downloads the CLI over https only.
+- A folder or a non-executable file named `graphmind` on PATH, and a relative PATH entry, no longer count as an installed CLI.
 - Setup and `graphmind uninstall all` also remove the `~/.graphmind/bin` PATH line that desktop app versions 0.2.56 to 0.2.87 could add to `.bash_profile`. Thanks @KennethWKZ.
 
 ## [0.3.9] - 2026-11-27

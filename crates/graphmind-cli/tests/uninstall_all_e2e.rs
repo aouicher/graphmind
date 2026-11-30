@@ -8,6 +8,8 @@
 ///
 /// Run with:
 ///   cargo test -p graphmind-cli --test uninstall_all_e2e -- --test-threads=1
+mod common;
+
 use graphmind_cli::commands::claude_hook::{install_hook, uninstall_hook};
 use graphmind_cli::commands::install_skill::{install_skill, uninstall_skill};
 use graphmind_cli::commands::setup::{
@@ -117,14 +119,7 @@ fn uninstall_shell_path_removes_the_desktop_apps_bash_profile_line() {
         uninstall_shell_path();
 
         assert_eq!(fs::read_to_string(&bash_profile).unwrap(), "export EDITOR=vim\n\nexport FOO=bar\n");
-        let backups: Vec<_> = fs::read_dir(home)
-            .unwrap()
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.to_string_lossy().ends_with(".bak"))
-            .collect();
-        assert_eq!(backups.len(), 1, "{backups:?}");
-        assert_eq!(fs::read_to_string(&backups[0]).unwrap(), original);
+        assert_eq!(common::backups(&bash_profile), vec![original.into_bytes()]);
     });
 }
 

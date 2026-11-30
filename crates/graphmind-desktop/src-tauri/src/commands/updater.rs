@@ -69,11 +69,11 @@ pub fn require_graphmind_binary() -> Result<PathBuf, String> {
 
 /// The folders `find_graphmind_binary` looks in, in order.
 fn search_dirs(path_env: &str, home: Option<&Path>) -> Vec<PathBuf> {
-    // An empty PATH entry means the working directory, which is no install location.
+    // A relative PATH entry (an empty one means the working directory) is no install location.
     let mut dirs: Vec<PathBuf> = path_env
         .split(':')
-        .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
         .collect();
     if let Some(home) = home {
         dirs.push(home.join(".local").join("bin"));
@@ -83,13 +83,25 @@ fn search_dirs(path_env: &str, home: Option<&Path>) -> Vec<PathBuf> {
     dirs
 }
 
+/// The first `graphmind` in `dirs` that is a file the user can run.
 fn first_graphmind_in(dirs: &[PathBuf]) -> Option<PathBuf> {
-    dirs.iter().map(|dir| dir.join("graphmind")).find(|p| p.exists())
+    dirs.iter().map(|dir| dir.join("graphmind")).find(|p| is_executable_file(p))
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn write_executable(path: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(path, "").unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
 
     #[test]
     fn search_dirs_lists_path_then_install_locations() {
@@ -108,6 +120,28 @@ mod tests {
     }
 
     #[test]
+    fn search_dirs_ignores_relative_entries() {
+        assert_eq!(search_dirs("bin:./x:/a", None)[0], PathBuf::from("/a"));
+    }
+
+    #[test]
+    fn first_graphmind_in_skips_a_directory_and_a_non_executable_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let [a_dir, plain, good] = ["dir", "plain", "good"].map(|d| dir.path().join(d));
+        for d in [&a_dir, &plain, &good] {
+            std::fs::create_dir(d).unwrap();
+        }
+        std::fs::create_dir(a_dir.join("graphmind")).unwrap();
+        std::fs::write(plain.join("graphmind"), "").unwrap();
+        write_executable(&good.join("graphmind"));
+
+        assert_eq!(
+            first_graphmind_in(&[a_dir, plain, good.clone()]),
+            Some(good.join("graphmind"))
+        );
+    }
+
+    #[test]
     fn first_graphmind_in_returns_the_first_one_found() {
         let dir = tempfile::tempdir().unwrap();
         let [empty, first, second] = ["empty", "first", "second"].map(|d| dir.path().join(d));
@@ -115,7 +149,7 @@ mod tests {
             std::fs::create_dir(d).unwrap();
         }
         for d in [&first, &second] {
-            std::fs::write(d.join("graphmind"), "").unwrap();
+            write_executable(&d.join("graphmind"));
         }
 
         assert_eq!(
