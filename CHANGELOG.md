@@ -5,6 +5,8 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ## [Unreleased]
 
+## [0.3.10] - 2026-11-30
+
 ### Added
 
 - **Shell scripts without an extension are indexed.** A regular file with no extension whose first line is a `sh`, `bash`, `zsh`, `dash` or `ksh` shebang, directly or through `env`, is indexed as bash: a repo's own CLI script, `bin/deploy` and the like. The next build picks existing scripts up, and a script that loses its `#!` line leaves the graph at the following build. By @KennethWKZ in #193 (merged as #202).
