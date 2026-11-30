@@ -2,7 +2,7 @@ use crate::cache::FileHashCache;
 use crate::markdown::parse_markdown;
 use crate::paths::project_file;
 use crate::schema::init_database;
-use graphmind_core::{parse_single, ParsedFile, UNSUPPORTED_LANGUAGE};
+use graphmind_core::{parse_single, ParsedFile};
 use rusqlite::{params, Connection};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
@@ -232,17 +232,16 @@ impl GraphBuilder {
         true
     }
 
-    /// Reports a file the build skips and, with `OnSkip::Forget`, removes what an earlier build
-    /// stored for it. Returns 1 when the file's records were removed, otherwise 0. The line is
-    /// printed when forgetting was attempted (the file was indexed, whether or not the removal
-    /// succeeded), on a full build, and always when the records are kept.
-    fn skip_file(&mut self, rel_path: &str, why: &str, on_skip: OnSkip, full_build: bool, errors: &mut Vec<String>) -> usize {
-        let forgetting = on_skip == OnSkip::Forget && self.is_indexed(rel_path);
+    /// Reports a file the build skips and removes what an earlier build stored for it. Returns
+    /// whether its records were removed. The line is printed when removal was attempted (the file
+    /// was indexed, whether or not it succeeded) and on a full build.
+    fn skip_file(&mut self, rel_path: &str, why: &str, full_build: bool, errors: &mut Vec<String>) -> bool {
+        let forgetting = self.is_indexed(rel_path);
         let removed = forgetting && self.forget_file(rel_path, errors);
-        if forgetting || full_build || on_skip == OnSkip::Keep {
+        if forgetting || full_build {
             eprintln!("Skipped {}: {}", display_path(rel_path), why);
         }
-        usize::from(removed)
+        removed
     }
 
     pub fn build(&mut self, project_path: &str, options: &BuildOptions) -> BuildResult {
@@ -334,7 +333,7 @@ impl GraphBuilder {
             let content = match fs::read_to_string(&file.read_path) {
                 Ok(c) => c,
                 Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
-                    deleted += self.skip_file(&rel_path, "not UTF-8", OnSkip::Forget, options.full, &mut errors);
+                    deleted += usize::from(self.skip_file(&rel_path, "not UTF-8", options.full, &mut errors));
                     skipped += 1;
                     continue;
                 }
@@ -353,7 +352,7 @@ impl GraphBuilder {
                 let average = content.len() / line_count;
                 if average > MINIFIED_AVG_LINE_BYTES {
                     let why = format!("minified (average line {average} bytes)");
-                    deleted += self.skip_file(&rel_path, &why, OnSkip::Forget, options.full, &mut errors);
+                    deleted += usize::from(self.skip_file(&rel_path, &why, options.full, &mut errors));
                     skipped += 1;
                     continue;
                 }
@@ -373,7 +372,7 @@ impl GraphBuilder {
                 "DELETE FROM edges WHERE from_id IN (SELECT id FROM symbols WHERE file = ?1)",
                 params![rel_path],
             ) {
-                eprintln!("warn: failed to clean edges for {}: {}", rel_path, e);
+                eprintln!("warn: failed to clean edges for {}: {}", display_path(&rel_path), e);
             }
             let mut existing_ids = self.existing_symbol_ids(&rel_path);
 
@@ -404,12 +403,11 @@ impl GraphBuilder {
                     }).collect(),
                 }
             } else {
-                // An unsupported language is permanent: skipped and forgotten. Any other parse error
-                // (grammar failed to load, no tree) may be transient: skipped, named, records kept.
+                // A file the parser refuses is skipped and forgotten, like a non-UTF-8 one.
                 match parse_single(file.full_path.to_str().unwrap_or(""), &content, &file.language) {
                     Ok(p) => p,
                     Err(e) => {
-                        deleted += self.skip_file(&rel_path, &e, if is_unsupported_language(&e) { OnSkip::Forget } else { OnSkip::Keep }, options.full, &mut errors);
+                        deleted += usize::from(self.skip_file(&rel_path, &e, options.full, &mut errors));
                         skipped += 1;
                         continue;
                     }
@@ -425,7 +423,7 @@ impl GraphBuilder {
                 "INSERT OR REPLACE INTO files (path, language, hash, last_parsed) VALUES (?1, ?2, ?3, ?4)",
                 params![rel_path, file.language, "", now],
             ) {
-                eprintln!("warn: failed to insert file {}: {}", rel_path, e);
+                eprintln!("warn: failed to insert file {}: {}", display_path(&rel_path), e);
             }
 
             let lines: Vec<&str> = content.split('\n').collect();
@@ -458,7 +456,7 @@ impl GraphBuilder {
                     ),
                 };
                 if let Err(e) = written {
-                    eprintln!("warn: failed to insert symbol {} in {}: {}", sym.name, rel_path, e);
+                    eprintln!("warn: failed to insert symbol {} in {}: {}", sym.name, display_path(&rel_path), e);
                     continue;
                 }
                 total_symbols += 1;
@@ -467,7 +465,7 @@ impl GraphBuilder {
             // Symbols removed from the file (their incoming edges cascade away).
             for id in existing_ids.into_values().flatten() {
                 if let Err(e) = self.db.execute("DELETE FROM symbols WHERE id = ?1", params![id]) {
-                    eprintln!("warn: failed to delete removed symbol in {}: {}", rel_path, e);
+                    eprintln!("warn: failed to delete removed symbol in {}: {}", display_path(&rel_path), e);
                 }
             }
 
@@ -584,7 +582,7 @@ impl GraphBuilder {
                         "INSERT INTO edges (from_id, to_id, kind, file, confidence) VALUES (?1, ?2, ?3, ?4, ?5)",
                         params![caller_id, callee_id, cs.kind.as_str(), rel_path, confidence],
                     ) {
-                        eprintln!("warn: failed to insert call edge in {}: {}", rel_path, e);
+                        eprintln!("warn: failed to insert call edge in {}: {}", display_path(rel_path), e);
                     } else {
                         total_edges += 1;
                     }
@@ -628,7 +626,7 @@ impl GraphBuilder {
                             "INSERT INTO edges (from_id, to_id, kind, file) VALUES (?1, ?2, ?3, ?4)",
                             params![source_id, target_id, "imports", rel_path],
                         ) {
-                            eprintln!("warn: failed to insert import edge in {}: {}", rel_path, e);
+                            eprintln!("warn: failed to insert import edge in {}: {}", display_path(rel_path), e);
                         } else {
                             total_edges += 1;
                         }
@@ -822,38 +820,14 @@ fn pathdiff(full_path: &str, base: &str) -> String {
         .unwrap_or_else(|_| full_path.to_string())
 }
 
-/// Escapes a path for a message: control characters in a file name can't forge terminal lines.
+/// Escapes the control characters of a path for a message: a file name can't forge terminal lines.
 fn display_path(path: &str) -> String {
-    path.escape_debug().to_string()
-}
-
-/// What the build does with the records an earlier build stored for a file it skips.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum OnSkip {
-    /// The skip is permanent: remove the file's records.
-    Forget,
-    /// The skip may not repeat: leave the file's records in the graph.
-    Keep,
-}
-
-/// Whether a `parse_single` error says the language has no parser (a permanent condition), as
-/// opposed to a failure that may not repeat (grammar failed to load, no tree produced).
-fn is_unsupported_language(error: &str) -> bool {
-    error.starts_with(UNSUPPORTED_LANGUAGE)
+    path.chars().map(|c| if c.is_control() { c.escape_default().to_string() } else { c.to_string() }).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Only the parser's "no parser for this language" error lets the build forget a file's records.
-    #[test]
-    fn only_unsupported_language_errors_forget_records() {
-        let error = parse_single("probe", "", "no-such-language").unwrap_err();
-        assert!(is_unsupported_language(&error), "{error}");
-        assert!(!is_unsupported_language("Failed to set language: incompatible version"));
-        assert!(!is_unsupported_language("Failed to parse source"));
-    }
 
     /// Every language a file extension maps to has a parser: a mapped language without one would
     /// make the build skip each file of it ("Unsupported language"). Markdown has its own parser.

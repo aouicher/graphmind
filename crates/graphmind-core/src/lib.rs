@@ -8,7 +8,7 @@ mod registry;
 mod resolver;
 
 pub use extractor::{CallSite, Symbol, SymbolKind};
-pub use parser::{parse, ParseResult, UNSUPPORTED_LANGUAGE};
+pub use parser::{parse, ParseResult};
 pub use registry::LanguageParser;
 pub use resolver::ResolvedImport;
 
