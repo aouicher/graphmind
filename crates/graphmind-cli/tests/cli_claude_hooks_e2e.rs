@@ -282,6 +282,89 @@ fn prompt_hook_dedupes_priority_entries_by_id() {
     assert!(!again.contains("RELEASING.md"), "new priority entry shown only once: {again}");
 }
 
+const GUARD_PROMPT: &str = "how does the deploy pipeline terraform step work";
+
+/// Installs hooks and a priority memory; returns the project path.
+fn guard_setup(env: &CliTestEnv) -> std::path::PathBuf {
+    current_setup(env);
+    env.run_ok(&["install", "hook-claude"]);
+    env.run_ok(&["memory", "add", "deploy pipeline uses terraform apply", "--slug", "hooks-test", "--priority"]);
+    env.fixture_path()
+}
+
+/// Writes `body` as ~/.graphmind/prompt-guard with the given permission bits.
+fn install_guard(env: &CliTestEnv, body: &str, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    let guard = env.home.path().join(".graphmind/prompt-guard");
+    std::fs::create_dir_all(guard.parent().unwrap()).unwrap();
+    std::fs::write(&guard, body).unwrap();
+    std::fs::set_permissions(&guard, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// A prompt guard at ~/.graphmind/prompt-guard sees the hook's input; a prompt it blocks gets no
+/// context and no search. Without a guard, or when it allows, nothing changes.
+#[test]
+fn prompt_hook_skips_prompts_the_guard_blocks() {
+    if std::process::Command::new("jq").arg("--version").output().is_err() {
+        return; // the hooks need jq
+    }
+    let env = CliTestEnv::new();
+    let project = guard_setup(&env);
+    let seen = env.home.path().join("guard-saw.json");
+    let body = r#"#!/bin/sh
+input=$(cat)
+printf '%s' "$input" > "$HOME/guard-saw.json"
+case "$input" in *Zorbenta*) echo '{"decision":"block","reason":"name"}' ;; esac
+exit 0
+"#;
+    install_guard(&env, body, 0o755);
+    let prompt = |session: &str, text: &str| run_hook(&env, "graphmind-prompt.sh", &project, &json!({"session_id": session, "prompt": text}));
+
+    let blocked = prompt("g1", &format!("{GUARD_PROMPT} for Zorbenta Quillfeather"));
+    assert!(blocked.is_empty(), "blocked prompt got context: {blocked}");
+    assert!(std::fs::read_to_string(&seen).unwrap().contains("Zorbenta"), "guard got the hook input");
+
+    let allowed = prompt("g2", GUARD_PROMPT);
+    assert!(allowed.contains("terraform apply"), "allowed prompt gets context: {allowed}");
+
+    install_guard(&env, "#!/bin/sh\ncat >/dev/null\necho '{\"decision\":\"allow\"}'\n", 0o755);
+    let explicit = prompt("g3", GUARD_PROMPT);
+    assert!(explicit.contains("terraform apply"), "JSON without a block decision allows: {explicit}");
+
+    std::fs::remove_file(env.home.path().join(".graphmind/prompt-guard")).unwrap();
+    let no_guard = prompt("g4", &format!("{GUARD_PROMPT} for Zorbenta Quillfeather"));
+    assert!(no_guard.contains("terraform apply"), "without a guard nothing changes: {no_guard}");
+}
+
+/// A guard that can't give a clear answer skips the prompt rather than letting it through.
+#[test]
+fn prompt_hook_skips_prompts_when_the_guard_fails() {
+    if std::process::Command::new("jq").arg("--version").output().is_err() {
+        return; // the hooks need jq
+    }
+    let env = CliTestEnv::new();
+    let project = guard_setup(&env);
+    let cases = [
+        ("exits non-zero", "#!/bin/sh\nexit 3\n", 0o755),
+        ("prints unparsable output", "#!/bin/sh\necho 'not json at all'\nexit 0\n", 0o755),
+        ("answers continue:false", "#!/bin/sh\necho '{\"continue\":false}'\nexit 0\n", 0o755),
+        ("is present but not executable", "#!/bin/sh\nexit 0\n", 0o644),
+        ("prints a JSON string", "#!/bin/sh\necho '\"ok\"'\nexit 0\n", 0o755),
+        ("prints a block after an allow", "#!/bin/sh\necho '{\"decision\":\"block\"}'\necho '{}'\nexit 0\n", 0o755),
+    ];
+    for (i, (what, body, mode)) in cases.iter().enumerate() {
+        install_guard(&env, body, *mode);
+        let out = run_hook(&env, "graphmind-prompt.sh", &project, &json!({"session_id": format!("f{i}"), "prompt": GUARD_PROMPT}));
+        assert!(out.is_empty(), "a guard that {what} skips the prompt: {out}");
+    }
+
+    let guard = env.home.path().join(".graphmind/prompt-guard");
+    std::fs::remove_file(&guard).unwrap();
+    std::os::unix::fs::symlink(env.home.path().join("moved-away"), &guard).unwrap();
+    let out = run_hook(&env, "graphmind-prompt.sh", &project, &json!({"session_id": "dangling", "prompt": GUARD_PROMPT}));
+    assert!(out.is_empty(), "a guard that is a dangling link skips the prompt: {out}");
+}
+
 /// A priority entry cut from the output to fit the size limit isn't recorded as shown, so a later
 /// prompt still offers it. Both hooks' limits are lowered in the installed copies to force a cut.
 #[test]
@@ -394,4 +477,62 @@ fn prompt_hook_searches_do_not_count_recalls() {
         .find(|e| e["content"].as_str().is_some_and(|c| c.contains("zeppelin")))
         .unwrap();
     assert_eq!(entry["recall_count"], 0, "{entry}");
+}
+
+/// The idle-state cleanup leaves a new empty state folder alone: a parallel session's hook has just made it and
+/// writes into it a moment later. During a burst of session starts, deleting it made that write fail.
+#[test]
+fn session_hook_keeps_new_empty_state_folders() {
+    if std::process::Command::new("jq").arg("--version").output().is_err() {
+        return; // the hooks need jq
+    }
+    let env = CliTestEnv::new();
+    current_setup(&env);
+    let project = env.fixture_path();
+    env.run_ok(&["install", "hook-claude"]);
+    env.run_ok(&["memory", "add", "deploy pipeline uses terraform apply", "--slug", "hooks-test", "--priority"]);
+
+    let state = env.home.path().join(".graphmind/hook-state");
+    let fresh = state.join("parallel-session");
+    std::fs::create_dir_all(&fresh).unwrap();
+
+    let out = run_hook(&env, "graphmind-session.sh", &project, &json!({"session_id": "s1", "source": "startup"}));
+    assert!(out.contains("terraform apply"), "startup briefs: {out}");
+    assert!(fresh.is_dir(), "a new empty state folder of another session is kept");
+    let shown = std::fs::read_to_string(state.join("s1/priority-ids")).unwrap();
+    assert!(!shown.trim().is_empty(), "shown ids recorded");
+}
+
+/// A resumed or forked session already holds the SessionStart briefing in its restored transcript: the hook prints
+/// nothing and keeps the session's shown-state. Startup, /clear and compaction still brief, and so does an input
+/// without a `source` or that is not a JSON object.
+#[test]
+fn session_hook_skips_only_resume_and_fork() {
+    if std::process::Command::new("jq").arg("--version").output().is_err() {
+        return; // the hooks need jq
+    }
+    let env = CliTestEnv::new();
+    current_setup(&env);
+    let project = env.fixture_path();
+    env.run_ok(&["install", "hook-claude"]);
+    env.run_ok(&["memory", "add", "deploy pipeline uses terraform apply", "--slug", "hooks-test", "--priority"]);
+
+    for source in ["startup", "clear", "compact"] {
+        let out = run_hook(&env, "graphmind-session.sh", &project, &json!({"session_id": "s1", "source": source}));
+        assert!(out.contains("terraform apply"), "{source} briefs: {out}");
+    }
+    let ids = env.home.path().join(".graphmind/hook-state/s1/priority-ids");
+    let shown = std::fs::read_to_string(&ids).unwrap();
+    assert!(!shown.trim().is_empty(), "shown ids recorded");
+
+    for source in ["resume", "fork"] {
+        let out = run_hook(&env, "graphmind-session.sh", &project, &json!({"session_id": "s1", "source": source}));
+        assert!(out.trim().is_empty(), "{source} prints nothing: {out}");
+        assert_eq!(std::fs::read_to_string(&ids).unwrap(), shown, "{source} keeps the shown-state");
+    }
+
+    for (id, input) in [("s2", json!({"session_id": "s2"})), ("s3", json!("not an object"))] {
+        let out = run_hook(&env, "graphmind-session.sh", &project, &input);
+        assert!(out.contains("terraform apply"), "{id}: a missing source or unreadable input briefs: {out}");
+    }
 }
