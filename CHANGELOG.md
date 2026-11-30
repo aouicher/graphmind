@@ -7,7 +7,9 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ### Added
 
-- **The prompt hook can skip prompts a guard of yours blocks.** If an executable exists at `~/.graphmind/prompt-guard`, the `UserPromptSubmit` hook passes it its input on stdin and skips the prompt, with no memories and no code search sent to the embedding provider, when the guard prints `{"decision":"block"}` or `{"continue":false}`, exits non-zero, prints something that isn't JSON, or isn't executable. Empty output allows the prompt. Without the file nothing changes. See "Claude Code search hook" in the README.
+- **Shell scripts without an extension are indexed.** A file with no extension whose first line is a `sh`, `bash`, `zsh`, `dash` or `ksh` shebang, directly or through `env`, is now indexed as bash: a repo's own CLI script, `bin/deploy` and the like. Before, only the extension (or a known name such as `Dockerfile`) decided, so such scripts were never in the graph. `graphmind build --watch` now rebuilds one when it changes and drops it when it's deleted. The next build picks existing scripts up.
+- **`graphmind build --watch` rebuilds when a `Dockerfile` changes.** A file known by name, not only by extension, now counts as a change worth a rebuild.
+- **An extensionless script that loses its `#!` line leaves the graph.** The next `build --watch` rebuild drops its symbols, edges and file entry, instead of keeping the stale ones.
 
 ### Changed
 
@@ -15,6 +17,8 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ### Fixed
 
+- **`graphmind build --watch` works for a project inside a `tmp`, `build`, `out`, `log` or `env` folder.** The excluded-folder check ran on the absolute path, so a project under `/tmp`, `~/build` or the like never rebuilt on any edit. Only the folders inside the project count now: `node_modules`, `.git` or `src/tmp` there are still ignored, and a file merely named `build` isn't.
+- **The prompt hook can skip prompts a guard of yours blocks.** If an executable exists at `~/.graphmind/prompt-guard`, the `UserPromptSubmit` hook passes it its input on stdin and skips the prompt, with no memories and no code search sent to the embedding provider, when the guard prints `{"decision":"block"}` or `{"continue":false}`, exits non-zero, prints something that isn't JSON, or isn't executable. Empty output allows the prompt. Without the file nothing changes. See "Claude Code search hook" in the README.
 - **`gm_file` pages large files.** It returns pages of about 10k tokens and ends a partial page with how to continue. The new `offset`, `limit` and `column` parameters read any range; `offset` is 1-based.
 - MCP results cut to size no longer panic when the cut falls inside a multi-byte character.
 - **`graphmind build --watch` works for a project inside a `tmp`, `build`, `out`, `log` or `env` folder.** The excluded-folder check ran on the absolute path, so a project under `/tmp`, `~/build` or the like never rebuilt on any edit. Only the folders inside the project count now: `node_modules`, `.git` or `src/tmp` there are still ignored, and a file merely named `build` isn't.
