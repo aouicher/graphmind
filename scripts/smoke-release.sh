@@ -86,6 +86,15 @@ gh release download "$VERSION" --repo "$REPO" -D "$DL" \
 
 check "downloaded assets match SHA256SUMS" sh -c "cd '$DL' && shasum -a 256 -c SHA256SUMS --ignore-missing"
 
+if grep -qxF SHA256SUMS.sig <<<"$ASSETS"; then
+    gh release download "$VERSION" --repo "$REPO" -D "$DL" -p SHA256SUMS.sig >/dev/null 2>&1
+    sig_size="$(wc -c < "$DL/SHA256SUMS.sig" 2>/dev/null | tr -d ' ')"
+    if [ "$sig_size" = 64 ]; then ok "SHA256SUMS.sig is a 64-byte signature"
+    else ko "SHA256SUMS.sig is ${sig_size:-missing}, not 64 bytes"; fi
+else
+    skip "SHA256SUMS.sig" "not published: the release signing key is not set"
+fi
+
 if [ -f "$DL/latest.json" ]; then
     expect "updater latest.json announces $BARE" "\"$BARE\"" "$(jq -r .version "$DL/latest.json" | sed 's/^/"/;s/$/"/')"
     for platform in darwin-aarch64 darwin-x86_64; do

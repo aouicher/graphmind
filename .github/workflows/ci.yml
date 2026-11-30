@@ -454,6 +454,31 @@ jobs:
             GraphMind-macos-*.dmg GraphMind-macos-*.app.tar.gz GraphMind-macos-*.app.tar.gz.sig | LC_ALL=C sort -k2 > SHA256SUMS
           cat SHA256SUMS
           gh release upload "$TAG" SHA256SUMS --repo "$REPO" --clobber
+      - name: Sign SHA256SUMS
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.release.outputs.tag }}
+          REPO: ${{ github.repository }}
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          # SHA256SUMS.sig: the raw 64-byte Ed25519 signature of SHA256SUMS that the desktop app and
+          # `graphmind update` check against the public key in crates/graphmind-config/src/releases.rs.
+          set +x
+          set -euo pipefail
+          if [ -z "${RELEASE_SIGNING_KEY:-}" ]; then
+            echo "::notice::RELEASE_SIGNING_KEY is not set: SHA256SUMS is published without SHA256SUMS.sig"
+            exit 0
+          fi
+          umask 077
+          KEY_FILE="$(mktemp)"
+          trap 'rm -f "$KEY_FILE"' EXIT
+          printf '%s\n' "$RELEASE_SIGNING_KEY" > "$KEY_FILE"
+          unset RELEASE_SIGNING_KEY
+          cd /tmp
+          openssl pkeyutl -sign -inkey "$KEY_FILE" -rawin -in SHA256SUMS -out SHA256SUMS.sig
+          rm -f "$KEY_FILE"
+          test "$(stat -c %s SHA256SUMS.sig)" -eq 64
+          gh release upload "$TAG" SHA256SUMS.sig --repo "$REPO" --clobber
 
   verify-formula:
     needs: [release, release-assets]
