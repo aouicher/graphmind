@@ -34,16 +34,16 @@ pub fn install_shell_path() -> ShellPath {
 /// Marks PATH lines written by setup, so uninstall removes exactly what setup added.
 const PATH_MARKER: &str = "# added by graphmind setup";
 
-/// The PATH line older CLI versions (<= 0.2.215) and desktop app versions wrote for
-/// `~/.graphmind/bin`. Matched in every profile `remove_profile_lines` scans.
+/// The unmarked `export PATH="~/.graphmind/bin:$PATH"` line, with the home directory spelled
+/// out. Matched in every profile `remove_profile_lines` scans.
 fn legacy_export_line() -> String {
     let dir = home_dir().join(".graphmind").join("bin");
     format!("export PATH=\"{}:$PATH\"", dir.to_string_lossy())
 }
 
-/// The directory setup puts on PATH for `exe`: `~/.graphmind/bin` when a binary is there (where
-/// older versions and older desktop installs put it), otherwise the directory of the executable
-/// (`~/.local/bin` from the install script or the desktop app, Homebrew, cargo).
+/// The directory setup puts on PATH for `exe`: `~/.graphmind/bin` when a binary is there,
+/// otherwise the directory of the executable (`~/.local/bin` from the install script or the
+/// desktop app, Homebrew, cargo).
 fn bin_dir_for(exe: &Path) -> PathBuf {
     let managed = home_dir().join(".graphmind").join("bin");
     if managed.join("graphmind").exists() {

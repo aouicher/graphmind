@@ -60,7 +60,7 @@ fn setup_shell_path_skips_dir_already_on_path() {
 #[test]
 fn setup_shell_path_removes_dead_legacy_line() {
     with_home(|home| {
-        // Older setups always added ~/.graphmind/bin, even when the binary lived elsewhere.
+        // A `~/.graphmind/bin` PATH line is dead when no binary is in that folder.
         let legacy = format!("export PATH=\"{}:$PATH\"", home.join(".graphmind/bin").display());
         fs::write(home.join(".zshrc"), format!("alias ll='ls -la'\n{legacy}\n")).unwrap();
         fs::write(home.join(".bashrc"), format!("{legacy}\n")).unwrap();
@@ -74,8 +74,8 @@ fn setup_shell_path_removes_dead_legacy_line() {
     });
 }
 
-/// Older desktop app versions also wrote the dead `~/.graphmind/bin` line to `.bash_profile`:
-/// setup removes it there too, after a backup, when `~/.graphmind/bin` holds no binary.
+/// A `~/.graphmind/bin` PATH line in `.bash_profile` with no binary in that folder is removed
+/// after a backup.
 #[test]
 fn setup_shell_path_removes_dead_legacy_line_from_bash_profile() {
     with_home(|home| {
@@ -94,19 +94,21 @@ fn setup_shell_path_removes_dead_legacy_line_from_bash_profile() {
 
 /// Coverage of the desktop flow: the app puts graphmind in `~/.local/bin` and runs its setup from
 /// there, graphmind not on PATH. Setup adds `~/.local/bin` (not `~/.graphmind/bin`) to .zshenv
-/// once, and drops the dead `~/.graphmind/bin` line an older setup left in .zshrc.
+/// once, and removes a dead `~/.graphmind/bin` line from .zshrc.
 #[cfg(unix)]
 #[test]
 fn setup_puts_local_bin_on_path_for_a_desktop_install() {
-    let home = tempfile::tempdir().unwrap();
-    let local_bin = home.path().join(".local").join("bin");
+    let tmp = tempfile::tempdir().unwrap();
+    // Canonical, so it compares equal to the path setup writes (macOS keeps /var).
+    let home = fs::canonicalize(tmp.path()).unwrap();
+    let local_bin = home.join(".local").join("bin");
     fs::create_dir_all(&local_bin).unwrap();
     let exe = local_bin.join("graphmind");
     fs::copy(env!("CARGO_BIN_EXE_graphmind"), &exe).unwrap();
-    let legacy = format!("export PATH=\"{}:$PATH\"", home.path().join(".graphmind/bin").display());
-    fs::write(home.path().join(".zshrc"), format!("{legacy}\n")).unwrap();
+    let legacy = format!("export PATH=\"{}:$PATH\"", home.join(".graphmind/bin").display());
+    fs::write(home.join(".zshrc"), format!("{legacy}\n")).unwrap();
 
-    let out = graphmind_command(&exe, home.path(), &["setup"])
+    let out = graphmind_command(&exe, &home, &["setup"])
         .env("PATH", "/usr/bin:/bin")
         .env("SHELL", "/bin/zsh")
         .output()
@@ -114,16 +116,11 @@ fn setup_puts_local_bin_on_path_for_a_desktop_install() {
     let text = format!("{}{}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout));
     assert!(out.status.success(), "setup failed\n{text}");
 
-    // Compared canonicalized: the executable's own spelling (macOS keeps /var, Linux resolves).
-    let zshenv = fs::read_to_string(home.path().join(".zshenv")).unwrap_or_default();
-    let added: Vec<_> = zshenv
-        .lines()
-        .filter(|l| l.contains("PATH"))
-        .map(|l| l.strip_prefix("export PATH=\"").and_then(|l| l.strip_suffix(":$PATH\"  # added by graphmind setup")))
-        .map(|dir| dir.and_then(|d| fs::canonicalize(d).ok()))
-        .collect();
-    assert_eq!(added, [fs::canonicalize(&local_bin).ok()], ".zshenv:\n{zshenv}\noutput:\n{text}");
-    assert_eq!(fs::read_to_string(home.path().join(".zshrc")).unwrap(), "", "legacy line kept");
+    let zshenv = fs::read_to_string(home.join(".zshenv")).unwrap_or_default();
+    let path_lines: Vec<_> = zshenv.lines().filter(|l| l.contains("PATH")).collect();
+    let expected = format!("export PATH=\"{}:$PATH\"  # added by graphmind setup", local_bin.display());
+    assert_eq!(path_lines, [expected.as_str()], ".zshenv:\n{zshenv}\noutput:\n{text}");
+    assert_eq!(fs::read_to_string(home.join(".zshrc")).unwrap(), "", "legacy line kept");
 }
 
 

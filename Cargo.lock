@@ -2028,6 +2028,7 @@ dependencies = [
  "tauri-plugin-updater",
  "tempfile",
  "tokio",
+ "which",
 ]
 
 [[package]]

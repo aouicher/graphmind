@@ -1,4 +1,6 @@
+use graphmind_config::paths::home_dir;
 use serde::Serialize;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use tauri::AppHandle;
 use tauri_plugin_updater::UpdaterExt;
@@ -55,8 +57,7 @@ pub async fn install_app_update(app: AppHandle) -> Result<String, String> {
 /// app's PATH may not include (an app started from the Finder gets a minimal PATH). `None` when
 /// there is none.
 pub fn find_graphmind_binary() -> Option<PathBuf> {
-    let path_env = std::env::var("PATH").unwrap_or_default();
-    first_graphmind_in(&search_dirs(&path_env, dirs::home_dir().as_deref()))
+    find_graphmind_in(std::env::var_os("PATH").as_deref(), &home_dir())
 }
 
 /// `find_graphmind_binary` for commands that run graphmind, with the error they report when
@@ -67,30 +68,25 @@ pub fn require_graphmind_binary() -> Result<PathBuf, String> {
     })
 }
 
+/// The first `graphmind` in `search_dirs`: a file with an execute bit.
+fn find_graphmind_in(path_env: Option<&OsStr>, home: &Path) -> Option<PathBuf> {
+    let dirs = std::env::join_paths(search_dirs(path_env, home)).ok()?;
+    which::which_in("graphmind", Some(dirs), "/").ok()
+}
+
 /// The folders `find_graphmind_binary` looks in, in order.
-fn search_dirs(path_env: &str, home: Option<&Path>) -> Vec<PathBuf> {
+fn search_dirs(path_env: Option<&OsStr>, home: &Path) -> Vec<PathBuf> {
     // A relative PATH entry (an empty one means the working directory) is no install location.
     let mut dirs: Vec<PathBuf> = path_env
-        .split(':')
-        .map(PathBuf::from)
+        .map(std::env::split_paths)
+        .into_iter()
+        .flatten()
         .filter(|dir| dir.is_absolute())
         .collect();
-    if let Some(home) = home {
-        dirs.push(home.join(".local").join("bin"));
-        dirs.push(home.join(".graphmind").join("bin"));
-    }
+    dirs.push(home.join(".local").join("bin"));
+    dirs.push(home.join(".graphmind").join("bin"));
     dirs.extend(["/usr/local/bin", "/opt/homebrew/bin"].map(PathBuf::from));
     dirs
-}
-
-/// The first `graphmind` in `dirs` that is a file the user can run.
-fn first_graphmind_in(dirs: &[PathBuf]) -> Option<PathBuf> {
-    dirs.iter().map(|dir| dir.join("graphmind")).find(|p| is_executable_file(p))
-}
-
-fn is_executable_file(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    path.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
 #[cfg(test)]
@@ -116,17 +112,20 @@ mod tests {
         ]
         .map(PathBuf::from)
         .into();
-        assert_eq!(search_dirs("/a::/b:", Some(home)), expected);
+        assert_eq!(search_dirs(Some(OsStr::new("/a::/b:")), home), expected);
     }
 
     #[test]
-    fn search_dirs_ignores_relative_entries() {
-        assert_eq!(search_dirs("bin:./x:/a", None)[0], PathBuf::from("/a"));
+    fn search_dirs_ignores_relative_and_empty_entries() {
+        let dirs = search_dirs(Some(OsStr::new("bin:./x::/a")), Path::new("/home/me"));
+        assert_eq!(dirs[0], PathBuf::from("/a"));
+        assert!(dirs.iter().all(|d| d.is_absolute()));
     }
 
     #[test]
-    fn first_graphmind_in_skips_a_directory_and_a_non_executable_file() {
+    fn find_graphmind_in_skips_a_directory_and_a_non_executable_file() {
         let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
         let [a_dir, plain, good] = ["dir", "plain", "good"].map(|d| dir.path().join(d));
         for d in [&a_dir, &plain, &good] {
             std::fs::create_dir(d).unwrap();
@@ -134,35 +133,30 @@ mod tests {
         std::fs::create_dir(a_dir.join("graphmind")).unwrap();
         std::fs::write(plain.join("graphmind"), "").unwrap();
         write_executable(&good.join("graphmind"));
+        let path = std::env::join_paths([&a_dir, &plain, &good]).unwrap();
 
         assert_eq!(
-            first_graphmind_in(&[a_dir, plain, good.clone()]),
+            find_graphmind_in(Some(path.as_os_str()), &home),
             Some(good.join("graphmind"))
         );
     }
 
     #[test]
-    fn first_graphmind_in_returns_the_first_one_found() {
+    fn find_graphmind_in_searches_path_before_the_install_locations() {
         let dir = tempfile::tempdir().unwrap();
-        let [empty, first, second] = ["empty", "first", "second"].map(|d| dir.path().join(d));
-        for d in [&empty, &first, &second] {
-            std::fs::create_dir(d).unwrap();
-        }
-        for d in [&first, &second] {
+        let home = dir.path().join("home");
+        let on_path = dir.path().join("on-path");
+        let local_bin = home.join(".local").join("bin");
+        for d in [&on_path, &local_bin] {
+            std::fs::create_dir_all(d).unwrap();
             write_executable(&d.join("graphmind"));
         }
+        let path = std::env::join_paths([&on_path]).unwrap();
 
         assert_eq!(
-            first_graphmind_in(&[empty, first.clone(), second]),
-            Some(first.join("graphmind"))
+            find_graphmind_in(Some(path.as_os_str()), &home),
+            Some(on_path.join("graphmind"))
         );
-    }
-
-    #[test]
-    fn first_graphmind_in_returns_none_when_there_is_none() {
-        let dir = tempfile::tempdir().unwrap();
-        let missing = dir.path().join("missing");
-
-        assert_eq!(first_graphmind_in(&[dir.path().to_path_buf(), missing]), None);
+        assert_eq!(find_graphmind_in(None, &home), Some(local_bin.join("graphmind")));
     }
 }

@@ -7,12 +7,16 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ### Fixed
 
-- The desktop app installs graphmind to `~/.local/bin`, like the install script, instead of `~/.graphmind/bin`, and only when it finds none. Thanks @KennethWKZ.
-- A graphmind the desktop app already finds (Homebrew's included) is left alone.
+- The desktop app installs graphmind to `~/.local/bin`, like the install script, instead of `~/.graphmind/bin`. Thanks @KennethWKZ.
+- The desktop app installs graphmind only when it finds none; a graphmind it already finds (Homebrew's included) is left alone.
+- The desktop app no longer edits your shell profiles or creates a `/usr/local/bin` symlink; `graphmind setup` puts the install folder on PATH.
+- App commands that run graphmind now fail with "graphmind CLI not found: install it with Update CLI in Settings" when no CLI is installed, instead of running `graphmind` blindly.
 - A failed download no longer leaves `graphmind.tmp` behind.
 - The desktop app downloads the CLI over https only.
-- A folder or a non-executable file named `graphmind` on PATH, and a relative PATH entry, no longer count as an installed CLI.
-- Setup and `graphmind uninstall all` also remove the `~/.graphmind/bin` PATH line that desktop app versions 0.2.56 to 0.2.87 could add to `.bash_profile`. Thanks @KennethWKZ.
+- A folder or a non-executable file named `graphmind` no longer counts as an installed CLI.
+- Relative PATH entries are ignored when looking for an installed CLI.
+- `graphmind setup` removes the `~/.graphmind/bin` PATH line that desktop app versions 0.2.56 to 0.2.87 could add to `.bash_profile`, when `~/.graphmind/bin/graphmind` does not exist. Thanks @KennethWKZ.
+- `graphmind uninstall all` removes that `~/.graphmind/bin` PATH line whether or not `~/.graphmind/bin/graphmind` exists.
 
 ## [0.3.9] - 2026-11-27
 
