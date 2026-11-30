@@ -3,15 +3,9 @@
 
 use serde_json::Value;
 
-use crate::formatting::floor_char_boundary;
-
-/// Most bytes of file content `gm_file` returns per call. MCP clients may save a tool result over
-/// their output limit to a file and give the model a message naming the path instead, which costs
-/// an extra read of an oversized file. Common limits: 25,000 tokens by default, 50,000 characters,
-/// and a warning above 10,000 tokens. 40,000 bytes is about 10-13k
-/// tokens of source code, so ordinary pages may still draw that warning, but every page stays
-/// under the 50,000-character threshold, and CJK text (3 bytes per character, about 13,000
-/// characters) stays under the 25,000-token default.
+/// Most bytes of file content `gm_file` returns per call: about 10-13k tokens of source code, under
+/// the output limits of MCP clients. The cap is in bytes so CJK text (3 bytes per character) stays
+/// under those limits too.
 pub(crate) const MAX_FILE_BYTES: usize = 40_000;
 
 /// Where a `gm_file` page starts and how many lines it may hold, from the tool arguments.
@@ -69,6 +63,22 @@ pub(crate) struct Page<'a> {
     pub(crate) next: Option<(usize, usize)>,
 }
 
+impl Page<'_> {
+    /// The note appended to a partial page: which lines it shows and the arguments that continue
+    /// from `next`. `None` when the page reaches the end of the file.
+    pub(crate) fn continuation_note(&self) -> Option<String> {
+        let (line, column) = self.next?;
+        let (cut, resume) = match column {
+            1 => (String::new(), format!("offset={line}")),
+            _ => (format!(", line {line} up to column {}", column - 1), format!("offset={line} and column={column}")),
+        };
+        Some(format!(
+            "\n\n[graphmind: showing lines {}-{} of {}{cut}; call gm_file again with {resume} to continue]",
+            self.first, self.last, self.total
+        ))
+    }
+}
+
 /// The window of `content` that starts at `req`'s line and column and holds at most `req`'s line
 /// limit and at most `max_bytes` bytes. It ends after the last whole line that fits; when the
 /// first line alone doesn't fit (minified code), it ends inside that line on a char boundary and
@@ -99,7 +109,7 @@ pub(crate) fn page<'a>(content: &'a str, req: &PageRequest, max_bytes: usize) ->
     for line in content[start..].split_inclusive('\n').take(req.limit.unwrap_or(usize::MAX)) {
         if end - start + line.len() > max_bytes {
             if last < first {
-                end = floor_char_boundary(content, start + max_bytes);
+                end = content.floor_char_boundary(start + max_bytes);
                 last = first;
                 next = Some((first, end - line_start + 1));
             }
@@ -182,6 +192,26 @@ mod tests {
         assert_eq!((p.text, p.next), ("日本語", Some((1, 10))));
         let p = page("日本語日本語", &req(1, 10, None), 10).unwrap();
         assert_eq!((p.text, p.next), ("日本語", None));
+    }
+
+    #[test]
+    fn continuation_note_says_where_to_resume() {
+        let whole = page("a\n", &req(1, 1, None), 10).unwrap();
+        assert_eq!(whole.continuation_note(), None);
+        let by_line = page("aaaa\nbbbb\ncccc\n", &req(1, 1, None), 10).unwrap();
+        assert_eq!(
+            by_line.continuation_note().as_deref(),
+            Some("\n\n[graphmind: showing lines 1-2 of 3; call gm_file again with offset=3 to continue]")
+        );
+        let content = format!("{}\nnext\n", "x".repeat(25));
+        let by_column = page(&content, &req(1, 1, None), 10).unwrap();
+        assert_eq!(
+            by_column.continuation_note().as_deref(),
+            Some(
+                "\n\n[graphmind: showing lines 1-1 of 2, line 1 up to column 10; \
+                 call gm_file again with offset=1 and column=11 to continue]"
+            )
+        );
     }
 
     #[test]

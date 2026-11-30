@@ -216,16 +216,7 @@ pub(crate) fn handle_file(args: &Value) -> Value {
             Ok(p) => p,
             Err(e) => return err_text(&format!("{file}: {e}")),
         };
-        let note = page.next.map_or_else(String::new, |(line, column)| {
-            let (cut, resume) = match column {
-                1 => (String::new(), format!("offset={line}")),
-                _ => (format!(", line {line} up to column {}", column - 1), format!("offset={line} and column={column}")),
-            };
-            format!(
-                "\n\n[graphmind: showing lines {}-{} of {}{cut}; call gm_file again with {resume} to continue]",
-                page.first, page.last, page.total
-            )
-        });
+        let note = page.continuation_note().unwrap_or_default();
         text_content(&format!(
             "# {file} [{slug}]\n\n```\n{text}\n```{note}",
             text = page.text,
