@@ -3,7 +3,7 @@ use super::resolve_project_slug;
 use graphmind_config::config::{EmbeddingMode, load_config};
 use colored::Colorize;
 use std::cell::OnceCell;
-use graphmind_db::builder::{is_indexed_name, script_language, BuildOptions, BuildResult, GraphBuilder};
+use graphmind_db::builder::{language_by_name, script_language_of_file, BuildOptions, BuildResult, GraphBuilder};
 use graphmind_db::queries::{GraphQueries, SymbolRow};
 use graphmind_db::schema::init_database;
 use graphmind_embeddings::factory::create_engine;
@@ -644,6 +644,7 @@ const EXCLUDED_DIRS: [&str; 20] = [
 /// `/tmp` or a `build` folder is still watched, and a file named `build` isn't excluded. A path
 /// outside the root counts as excluded, since the rebuild would drop it anyway.
 fn in_excluded_dir(path: &Path, root: &Path) -> bool {
+    // Event paths and `root` are both canonical (the registry canonicalizes the project path).
     let Ok(rel) = path.strip_prefix(root) else { return true };
     rel.parent().is_some_and(|dir| {
         dir.components().any(|c| EXCLUDED_DIRS.iter().any(|name| c.as_os_str() == *name))
@@ -664,16 +665,13 @@ fn is_watched(path: &Path, root: &Path, was_indexed: impl Fn(&Path) -> bool) -> 
     if is_dotfile {
         return false;
     }
-    if path.file_name().is_some_and(|n| is_indexed_name(&n.to_string_lossy())) {
+    if path.file_name().is_some_and(|n| language_by_name(&n.to_string_lossy()).is_some()) {
         return true;
     }
     if path.extension().is_some() {
         return false;
     }
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) => meta.is_file() && (script_language(path).is_some() || was_indexed(path)),
-        Err(_) => was_indexed(path),
-    }
+    script_language_of_file(path).is_some() || was_indexed(path)
 }
 
 fn watch_project(slug: &str) {

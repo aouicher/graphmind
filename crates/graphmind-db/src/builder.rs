@@ -106,15 +106,10 @@ fn dotted_extension(name: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Whether the file name alone (extension, or a known name such as `Dockerfile`) makes the
-/// builder index it. Extensionless scripts are decided by their `#!` line instead, see
-/// `script_language`. `build --watch` uses it too.
-pub fn is_indexed_name(name: &str) -> bool {
-    language_by_name(name).is_some()
-}
-
 /// The language a file name alone gives: its extension, else the full name (`Dockerfile`).
-fn language_by_name(name: &str) -> Option<&'static str> {
+/// Extensionless scripts are decided by their `#!` line instead, see `script_language_of_file`.
+/// `build --watch` uses it too.
+pub fn language_by_name(name: &str) -> Option<&'static str> {
     extension_to_language(&dotted_extension(name)).or_else(|| extension_to_language(name))
 }
 
@@ -134,10 +129,14 @@ fn shebang_language(first_line: &str) -> Option<&'static str> {
     }
 }
 
-/// The language of the regular file at `path` from its first line, read from at most its first
-/// 256 bytes. None when it can't be read or names no known shell. `build --watch` uses it too.
-pub fn script_language(path: &Path) -> Option<&'static str> {
+/// The language of the extensionless script at `path` from its first line, read from at most its
+/// first 256 bytes. None unless `path` itself is a regular file (a link or special file is never
+/// opened), or when it can't be read or names no known shell. `build --watch` uses it too.
+pub fn script_language_of_file(path: &Path) -> Option<&'static str> {
     use std::io::Read;
+    if !fs::symlink_metadata(path).ok()?.is_file() {
+        return None;
+    }
     let mut head = Vec::with_capacity(256);
     fs::File::open(path).ok()?.take(256).read_to_end(&mut head).ok()?;
     let line = head.split(|b| *b == b'\n').next()?;
@@ -717,9 +716,9 @@ impl GraphBuilder {
             }
             let name = entry.file_name().to_string_lossy().to_string();
             // A file with no extension and no known name may still be a script: read its `#!`
-            // line. Only regular files: a link's target is checked further down, before any read.
+            // line. A link's target is checked further down, before any read.
             let Some(language) = language_by_name(&name).or_else(|| {
-                (dotted_extension(&name).is_empty() && !is_link).then(|| script_language(entry.path())).flatten()
+                dotted_extension(&name).is_empty().then(|| script_language_of_file(entry.path())).flatten()
             }) else {
                 continue;
             };
