@@ -212,14 +212,14 @@ pub(crate) fn handle_file(args: &Value) -> Value {
             Ok(c) => c,
             Err(e) => return err_text(&format!("Cannot read {file}: {e}")),
         };
-        let page = match page(&content, &request, MAX_FILE_BYTES) {
+        let window = match page(&content, &request, MAX_FILE_BYTES) {
             Ok(p) => p,
             Err(e) => return err_text(&format!("{file}: {e}")),
         };
-        let note = page.continuation_note().unwrap_or_default();
+        let note = window.continuation_note().unwrap_or_default();
         text_content(&format!(
             "# {file} [{slug}]\n\n```\n{text}\n```{note}",
-            text = page.text,
+            text = window.text,
             slug = proj.slug
         ))
     })

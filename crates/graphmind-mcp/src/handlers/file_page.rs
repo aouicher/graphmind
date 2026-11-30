@@ -24,16 +24,21 @@ impl PageRequest {
     /// caller that sends `"801"` gets told instead of silently getting page 1 again.
     pub(crate) fn from_args(args: &Value) -> Result<Self, String> {
         Ok(Self {
-            offset: uint_arg(args, "offset", Some("line number"))?.unwrap_or(1),
-            column: uint_arg(args, "column", Some("byte column within the offset line"))?.unwrap_or(1),
-            limit: uint_arg(args, "limit", None)?.filter(|&n| n > 0),
+            offset: match uint_arg(args, "offset")? {
+                Some(n) => one_based("offset", n, "line number")?,
+                None => 1,
+            },
+            column: match uint_arg(args, "column")? {
+                Some(n) => one_based("column", n, "byte column within the offset line")?,
+                None => 1,
+            },
+            limit: uint_arg(args, "limit")?.filter(|&n| n > 0),
         })
     }
 }
 
-/// The optional integer argument `name`, `None` when absent or null. With `one_based` (what the
-/// number counts), 0 is rejected too.
-fn uint_arg(args: &Value, name: &str, one_based: Option<&str>) -> Result<Option<usize>, String> {
+/// The optional integer argument `name`, `None` when absent or null.
+fn uint_arg(args: &Value, name: &str) -> Result<Option<usize>, String> {
     let value = match args.get(name) {
         None | Some(Value::Null) => return Ok(None),
         Some(v) => v,
@@ -41,10 +46,15 @@ fn uint_arg(args: &Value, name: &str, one_based: Option<&str>) -> Result<Option<
     let n = value
         .as_u64()
         .ok_or_else(|| format!("Invalid parameter {name}: expected a non-negative integer, got {value}"))?;
-    if let (0, Some(what)) = (n, one_based) {
+    Ok(Some(usize::try_from(n).unwrap_or(usize::MAX)))
+}
+
+/// `n` for the 1-based parameter `name` (`what` is what it counts); 0 is an error.
+fn one_based(name: &str, n: usize, what: &str) -> Result<usize, String> {
+    if n == 0 {
         return Err(format!("Invalid parameter {name}: 0; it is a 1-based {what}, so the first is 1"));
     }
-    Ok(Some(usize::try_from(n).unwrap_or(usize::MAX)))
+    Ok(n)
 }
 
 /// One window of a file, as returned by [`page`].
@@ -68,12 +78,13 @@ impl Page<'_> {
     /// from `next`. `None` when the page reaches the end of the file.
     pub(crate) fn continuation_note(&self) -> Option<String> {
         let (line, column) = self.next?;
-        let (cut, resume) = match column {
-            1 => (String::new(), format!("offset={line}")),
-            _ => (format!(", line {line} up to column {}", column - 1), format!("offset={line} and column={column}")),
+        let (partial_line, resume) = if column == 1 {
+            (String::new(), format!("offset={line}"))
+        } else {
+            (format!(", line {line} up to column {}", column - 1), format!("offset={line} and column={column}"))
         };
         Some(format!(
-            "\n\n[graphmind: showing lines {}-{} of {}{cut}; call gm_file again with {resume} to continue]",
+            "\n\n[graphmind: showing lines {}-{} of {}{partial_line}; call gm_file again with {resume} to continue]",
             self.first, self.last, self.total
         ))
     }

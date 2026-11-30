@@ -115,8 +115,10 @@ mod tests {
         assert!(text(&out).starts_with('"'));
         assert!(text(&out).contains("Response truncated"));
 
-        // An object whose only field is a huge string isn't shrunk, so it's hard-cut too.
-        let out = truncate_response(&json!({ "a": long }));
+        // An object whose only field is a huge string isn't shrunk, so it's hard-cut too. Its
+        // pretty form has a 10-byte prefix before the string, so the extra `x` makes the `é`s
+        // start on odd bytes again.
+        let out = truncate_response(&json!({ "a": format!("x{long}") }));
         assert!(text(&out).contains("Response truncated"));
         assert!(text(&out).len() < MAX_RESPONSE_BYTES + 100);
     }
