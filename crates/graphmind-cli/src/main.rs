@@ -536,13 +536,25 @@ enum Background {
     /// Hooks, git hooks, scripts: auto-setup only. Hooks are how an upgrade reaches people who
     /// never run graphmind in a terminal; notices and network checks would only cost them time.
     AutoSetupOnly,
-    /// `GRAPHMIND_SKIP_NOTICES` (tests, graphmind's own child processes), and commands that
-    /// manage setup themselves or must stay fast and silent.
+    /// `GRAPHMIND_SKIP_NOTICES` (tests, graphmind's own child processes), and the commands
+    /// `runs_without_background` lists.
     Off,
 }
 
+/// Commands that run with no background work.
+fn runs_without_background(command: &Commands) -> bool {
+    match command {
+        // Manage setup themselves, or must stay fast and silent.
+        Commands::Setup | Commands::Mcp | Commands::Update { .. } | Commands::Which => true,
+        // Memory upkeep resolves the current directory's project, which would register the
+        // worktree this command opts out.
+        Commands::LinkWorktrees { .. } => true,
+        _ => false,
+    }
+}
+
 fn background(command: &Commands, skip_notices: bool, interactive: bool) -> Background {
-    if skip_notices || matches!(command, Commands::Setup | Commands::Mcp | Commands::Update { .. } | Commands::Which) {
+    if skip_notices || runs_without_background(command) {
         return Background::Off;
     }
     if interactive {
@@ -878,7 +890,8 @@ mod tests {
         // Hooks and scripts: no terminal, no env var needed.
         assert_eq!(background(&status, false, false), Background::AutoSetupOnly);
         assert_eq!(background(&status, true, true), Background::Off);
-        for command in [Commands::Setup, Commands::Mcp, Commands::Update { check: false }, Commands::Which] {
+        let link_worktrees_off = Commands::LinkWorktrees { state: Some("off".into()), slug: None };
+        for command in [Commands::Setup, Commands::Mcp, Commands::Update { check: false }, Commands::Which, link_worktrees_off] {
             assert_eq!(background(&command, false, true), Background::Off);
             assert_eq!(background(&command, false, false), Background::Off);
         }
