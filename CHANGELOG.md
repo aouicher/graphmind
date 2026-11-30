@@ -5,6 +5,10 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ## [Unreleased]
 
+### Added
+
+- **The prompt hook can skip prompts a guard of yours blocks.** If an executable exists at `~/.graphmind/prompt-guard`, the `UserPromptSubmit` hook passes it its input on stdin and skips the prompt, with no memories and no code search sent to the embedding provider, when the guard prints `{"decision":"block"}` or `{"continue":false}`, exits non-zero, prints something that isn't JSON, or isn't executable. Empty output allows the prompt. Without the file nothing changes. See "Claude Code search hook" in the README.
+
 ## [0.3.9] - 2026-11-27
 
 ### Fixed

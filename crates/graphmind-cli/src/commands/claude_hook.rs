@@ -177,15 +177,16 @@ if [ ${#PROMPT} -lt 10 ]; then exit 0; fi
 # Check if we're in a graphmind-registered project
 graphmind which &>/dev/null || exit 0
 
-# Optional prompt guard. Claude Code runs UserPromptSubmit hooks side by side, so a guard that
-# blocks a prompt (secrets, names that must not leave the machine) doesn't stop this one, and a
-# code search sends the prompt's words to the embedding provider. An executable at
-# ~/.graphmind/prompt-guard gets this hook's input on stdin; when it answers
-# {"decision":"block"} or fails, this prompt is skipped.
+# Optional prompt guard: if ~/.graphmind/prompt-guard exists, this hook skips the prompt unless the guard
+# exits 0 and prints nothing, or one JSON object that is neither {"decision":"block"} nor {"continue":false}.
+# Claude Code runs UserPromptSubmit hooks in parallel, so a guard's block does not stop this hook by itself.
 GUARD="$HOME/.graphmind/prompt-guard"
-if [ -x "$GUARD" ]; then
-  GUARD_OUT=$(printf '%s' "$INPUT" | "$GUARD" 2>/dev/null) || exit 0
-  if printf '%s' "$GUARD_OUT" | jq -e '.decision == "block"' >/dev/null 2>&1; then exit 0; fi
+if [ -e "$GUARD" ] || [ -L "$GUARD" ]; then
+  [ -x "$GUARD" ] || exit 0
+  GUARD_OUT=$(printf '%s\n' "$INPUT" | "$GUARD" 2>/dev/null) || exit 0
+  if [ -n "$GUARD_OUT" ]; then
+    printf '%s' "$GUARD_OUT" | jq -es 'length == 1 and (.[0] | type == "object") and (.[0].decision != "block") and (.[0].continue != false)' >/dev/null 2>&1 || exit 0
+  fi
 fi
 
 MAX_CHARS=9000
