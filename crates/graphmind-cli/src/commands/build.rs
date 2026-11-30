@@ -2,7 +2,8 @@ use graphmind_config::{paths, Registry};
 use super::resolve_project_slug;
 use graphmind_config::config::{EmbeddingMode, load_config};
 use colored::Colorize;
-use graphmind_db::builder::{BuildOptions, BuildResult, GraphBuilder};
+use std::cell::OnceCell;
+use graphmind_db::builder::{language_by_name, script_language_of_file, BuildOptions, BuildResult, GraphBuilder};
 use graphmind_db::queries::{GraphQueries, SymbolRow};
 use graphmind_db::schema::init_database;
 use graphmind_embeddings::factory::create_engine;
@@ -643,10 +644,34 @@ const EXCLUDED_DIRS: [&str; 20] = [
 /// `/tmp` or a `build` folder is still watched, and a file named `build` isn't excluded. A path
 /// outside the root counts as excluded, since the rebuild would drop it anyway.
 fn in_excluded_dir(path: &Path, root: &Path) -> bool {
+    // Event paths and `root` are both canonical (the registry canonicalizes the project path).
     let Ok(rel) = path.strip_prefix(root) else { return true };
     rel.parent().is_some_and(|dir| {
         dir.components().any(|c| EXCLUDED_DIRS.iter().any(|name| c.as_os_str() == *name))
     })
+}
+
+/// Whether a changed path makes `build --watch` rebuild: a file the builder indexes by name
+/// (extension or known name such as `Dockerfile`), or an extensionless file that is a shell
+/// script by its `#!` line as the builder reads it, or that the graph holds (`was_indexed`): a
+/// deleted file can't be read any more, and one that lost its `#!` line must leave the graph.
+/// Dotfiles, which the build skips, and paths in an excluded directory of the project at `root`
+/// never count.
+fn is_watched(path: &Path, root: &Path, was_indexed: impl Fn(&Path) -> bool) -> bool {
+    if in_excluded_dir(path, root) {
+        return false;
+    }
+    let is_dotfile = path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'));
+    if is_dotfile {
+        return false;
+    }
+    if path.file_name().is_some_and(|n| language_by_name(&n.to_string_lossy()).is_some()) {
+        return true;
+    }
+    if path.extension().is_some() {
+        return false;
+    }
+    script_language_of_file(path).is_some() || was_indexed(path)
 }
 
 fn watch_project(slug: &str) {
@@ -681,31 +706,29 @@ fn watch_project(slug: &str) {
 
     println!("{} Watching for changes... (Ctrl+C to stop)", ">>".cyan().bold());
 
-    // Extensions to watch — matches LANGUAGE_MAP in builder.rs
-    let watched_exts = [
-        ".ts", ".tsx", ".js", ".jsx", ".mjs", ".py", ".go", ".rs", ".rb",
-        ".tf", ".tfvars", ".yml", ".yaml", ".md", ".c", ".h", ".m", ".mm",
-        ".java", ".php", ".swift", ".sh", ".bash", ".zsh", ".pl", ".pm",
-        ".html", ".htm", ".toml", ".sql", ".cpp", ".cc", ".cxx", ".hpp",
-        ".hh", ".cs", ".kt", ".kts", ".dart", ".scala", ".sc", ".r", ".R",
-        ".graphql", ".gql", ".ps1", ".psm1",
-    ];
-
     let root = PathBuf::from(&project.path);
+    // An extensionless file that can't be read as a script any more (deleted, or its `#!` line
+    // gone) counts when the graph has it. Each batch of events opens the database on first
+    // use, at most once, so a `build --reset` between batches never leaves a stale handle.
+    let graph_db_path = paths::graph_db_path(slug);
 
     loop {
         match rx.recv() {
             Ok(Ok(events)) => {
+                let graph_db = OnceCell::new();
+                let was_indexed = |path: &Path| -> bool {
+                    let Ok(rel) = path.strip_prefix(&project.path) else { return false };
+                    let db = graph_db.get_or_init(|| {
+                        init_database(&graph_db_path.to_string_lossy())
+                            .map_err(|e| eprintln!("{} Cannot open the graph database: {}", "Error:".red().bold(), e))
+                            .ok()
+                    });
+                    db.as_ref().is_some_and(|db| GraphQueries::new(db).is_indexed_file(&rel.to_string_lossy()))
+                };
                 let changed: Vec<PathBuf> = events.iter()
                     .filter(|e| e.kind == DebouncedEventKind::Any)
                     .map(|e| e.path.clone())
-                    .filter(|p| {
-                        let s = p.to_string_lossy();
-                        // Must have a watched extension
-                        let has_ext = watched_exts.iter().any(|ext| s.ends_with(ext));
-                        // Must not be inside an excluded directory of the project
-                        has_ext && !in_excluded_dir(p, &root)
-                    })
+                    .filter(|p| is_watched(p, &root, was_indexed))
                     .collect::<std::collections::HashSet<_>>()
                     .into_iter()
                     .collect();
@@ -756,6 +779,64 @@ fn watch_project(slug: &str) {
                 break;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod watch_tests {
+    use super::is_watched;
+    use std::path::Path;
+
+    fn never(_: &Path) -> bool {
+        false
+    }
+
+    #[test]
+    fn files_with_a_watched_extension_count() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(is_watched(&dir.path().join("src/app.ts"), dir.path(), never));
+        assert!(is_watched(&dir.path().join("deploy.sh"), dir.path(), never));
+        assert!(!is_watched(&dir.path().join("notes.txt"), dir.path(), never));
+        // Known by name, and the case-sensitive `.R`.
+        assert!(is_watched(&dir.path().join("docker/Dockerfile"), dir.path(), never));
+        assert!(is_watched(&dir.path().join("stats.R"), dir.path(), never));
+        assert!(is_watched(&dir.path().join("stats.r"), dir.path(), never));
+        assert!(!is_watched(&dir.path().join("node_modules/pkg/index.ts"), dir.path(), never));
+    }
+
+    #[test]
+    fn extensionless_shell_scripts_count_by_their_shebang() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, body: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, body).unwrap();
+            path
+        };
+        assert!(is_watched(&write("mycli", "#!/bin/bash\nmain() { :; }\n"), dir.path(), never));
+        assert!(is_watched(&write("deploy", "#!/usr/bin/env -S zsh -e\n"), dir.path(), never));
+        assert!(!is_watched(&write("NOTES", "plain text\n"), dir.path(), never));
+        assert!(!is_watched(&write("tool", "#!/usr/bin/env python3\n"), dir.path(), never));
+        // A file the graph holds that stopped being a script (its `#!` line removed, or turned
+        // into python) still rebuilds, so the next build drops it.
+        let was_script = |p: &Path| p.ends_with("tool") || p.ends_with("NOTES");
+        assert!(is_watched(&dir.path().join("tool"), dir.path(), was_script));
+        assert!(is_watched(&dir.path().join("NOTES"), dir.path(), was_script));
+        // The build skips dotfiles, so a change to one never starts a rebuild, even one named
+        // with an indexed extension.
+        assert!(!is_watched(&write(".eslintrc.yml", "root: true\n"), dir.path(), never));
+        assert!(!is_watched(&write(".envrc", "#!/bin/sh\n"), dir.path(), never));
+        // A folder named like a script isn't a file.
+        std::fs::create_dir(dir.path().join("bin")).unwrap();
+        assert!(!is_watched(&dir.path().join("bin"), dir.path(), never));
+    }
+
+    #[test]
+    fn a_deleted_extensionless_path_counts_only_when_the_graph_has_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let gone = dir.path().join("mycli");
+        assert!(is_watched(&gone, dir.path(), |p: &Path| p.ends_with("mycli")));
+        // An editor's probe file (vim's "4913") the graph never held.
+        assert!(!is_watched(&dir.path().join("4913"), dir.path(), |p: &Path| p.ends_with("mycli")));
     }
 }
 
