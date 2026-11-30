@@ -5,6 +5,8 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ## [Unreleased]
 
+## [0.3.12] - 2026-11-30
+
 ### Changed
 
 - **Memory advice keeps stores small and current.** Agents are now told to update a fact that changed instead of adding a contradicting one, and to set priority only on the few facts every session needs, since priority facts are injected into every session. By @KennethWKZ in #207.
