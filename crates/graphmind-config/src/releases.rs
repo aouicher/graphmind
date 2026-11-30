@@ -28,7 +28,7 @@ pub fn release_download_url(version: &str) -> String {
 /// The project's Ed25519 public key, as 64 hex characters, that signs each release's SHA256SUMS
 /// into `SHA256SUMS.sig` (a raw 64-byte signature). The owner sets it after generating the key
 /// pair (scripts/release-key.md). Empty: SHA256SUMS.sig is not checked.
-const RELEASE_PUBLIC_KEY_HEX: &str = "";
+const RELEASE_PUBLIC_KEY_HEX: &str = "6d9456d767cf99fb5999ad93f0de9e8ad984692542d58c1c4553856b8bfc7778";
 
 /// Downloads `{release_url}/{asset}` to `dest` with curl (plus `extra_curl_args`) and checks it
 /// against the SHA-256 that `{release_url}/SHA256SUMS` lists for `asset`. When the release public
@@ -288,7 +288,7 @@ mod tests {
         let dest = dir.path().join("dest");
         let url = release(dir.path(), Some(|hash| format!("{hash}  other-asset\n{hash}  {ASSET}\n")));
 
-        download_verified_asset(&url, ASSET, &dest, &[]).unwrap();
+        download_checked_asset(&url, ASSET, &dest, &[], None).unwrap();
         assert_eq!(std::fs::read_to_string(&dest).unwrap(), "the asset");
     }
 
@@ -297,7 +297,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let url = release(dir.path(), Some(|_| format!("{}  {ASSET}\n", "0".repeat(64))));
 
-        let err = download_verified_asset(&url, ASSET, &dir.path().join("dest"), &[]).unwrap_err();
+        let err = download_checked_asset(&url, ASSET, &dir.path().join("dest"), &[], None).unwrap_err();
         assert!(err.starts_with(&format!("Checksum mismatch for {ASSET}: expected 000")), "{err}");
     }
 
@@ -306,7 +306,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let url = release(dir.path(), Some(|hash| format!("{hash}  other-asset\n")));
 
-        let err = download_verified_asset(&url, ASSET, &dir.path().join("dest"), &[]).unwrap_err();
+        let err = download_checked_asset(&url, ASSET, &dir.path().join("dest"), &[], None).unwrap_err();
         assert_eq!(err, format!("{ASSET} is not listed in the release's SHA256SUMS"));
     }
 
@@ -316,7 +316,7 @@ mod tests {
         let dest = dir.path().join("dest");
         let url = release(dir.path(), None);
 
-        let err = download_verified_asset(&url, ASSET, &dest, &[]).unwrap_err();
+        let err = download_checked_asset(&url, ASSET, &dest, &[], None).unwrap_err();
         assert_eq!(err, format!("Failed to download {url}/SHA256SUMS"));
         assert!(!dest.exists());
     }
