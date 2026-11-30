@@ -60,6 +60,22 @@ fn download_and_replace(version: &str) -> Result<(), String> {
 }
 
 
+const EXEC_BUSY_RETRIES: u32 = 50;
+const EXEC_BUSY_BACKOFF: std::time::Duration = std::time::Duration::from_millis(10);
+
+/// Runs `path --version`. On Linux, exec fails with ETXTBSY while any fd is open for writing,
+/// and a child forked by another thread keeps a copy of ours until it execs (a few ms), so a
+/// busy file is retried for up to `EXEC_BUSY_RETRIES * EXEC_BUSY_BACKOFF`.
+fn run_version_check(path: &Path) -> std::io::Result<std::process::Output> {
+    for _ in 0..EXEC_BUSY_RETRIES {
+        match Command::new(path).arg("--version").output() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => std::thread::sleep(EXEC_BUSY_BACKOFF),
+            result => return result,
+        }
+    }
+    Command::new(path).arg("--version").output()
+}
+
 /// Replace the binary at `bin_path` with the one `fetch` writes to the path it is given, after
 /// checking that it runs and reports `version`.
 ///
@@ -82,21 +98,8 @@ fn replace_binary(bin_path: &Path, version: &str, fetch: impl FnOnce(&Path) -> R
     fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o755))
         .map_err(|e| format!("Failed to set permissions: {e}"))?;
 
-    // On Linux, exec fails with ETXTBSY while any process holds the file open for writing. A
-    // child forked by another thread of this process, while that thread still held the file's
-    // write handle, keeps a copy of it until the child itself execs: a few milliseconds at most,
-    // so retry briefly. Locking can't prevent it: any thread that spawns a process can be that
-    // other thread.
-    let mut attempts = 0;
-    let output = loop {
-        match Command::new(&*tmp_path).arg("--version").output() {
-            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 50 => {
-                attempts += 1;
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            result => break result.map_err(|e| format!("Cannot execute downloaded binary: {e}"))?,
-        }
-    };
+    let output = run_version_check(&tmp_path)
+        .map_err(|e| format!("Cannot execute downloaded binary: {e}"))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let reason = if stderr.trim().is_empty() { output.status.to_string() } else { stderr.trim().to_string() };
@@ -268,14 +271,16 @@ mod tests {
         assert_ne!(first.into_inner(), second.into_inner());
     }
 
+    // Only Linux refuses to exec a file that is open for writing.
+    #[cfg(target_os = "linux")]
     #[test]
-    fn a_download_still_open_for_writing_elsewhere_for_a_moment_is_still_installed() {
+    fn a_busy_download_is_retried_until_it_can_run() {
         let (_dir, bin) = installed();
         let writer = RefCell::new(None);
         replace_binary(&bin, "9.9.9", |path| {
             download("#!/bin/sh\necho 'graphmind 9.9.9'\n")(path)?;
             // Stands in for the copy of a write handle that a child forked by another thread keeps
-            // until it execs: on Linux the check's exec fails with ETXTBSY while it is open.
+            // until it execs. It must outlive `fetch`, hence it is opened here.
             let handle = fs::OpenOptions::new().append(true).open(path).map_err(|e| e.to_string())?;
             *writer.borrow_mut() = Some(std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_millis(100));
