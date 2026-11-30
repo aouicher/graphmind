@@ -439,6 +439,13 @@ jobs:
               gh release upload "$TAG" "$DEST" --repo "$REPO" --clobber
             done
           done
+          # One sha256sum line per uploaded asset, sorted by name; a desktop asset that wasn't built is skipped.
+          cd /tmp
+          shopt -s nullglob
+          sha256sum graphmind-cli-macos-arm64 graphmind-cli-macos-x64 graphmind-cli-linux-x64 graphmind-cli-windows-x64.exe \
+            GraphMind-macos-*.dmg GraphMind-macos-*.app.tar.gz GraphMind-macos-*.app.tar.gz.sig | LC_ALL=C sort -k2 > SHA256SUMS
+          cat SHA256SUMS
+          gh release upload "$TAG" SHA256SUMS --repo "$REPO" --clobber
 
   verify-formula:
     needs: [release, release-assets]
