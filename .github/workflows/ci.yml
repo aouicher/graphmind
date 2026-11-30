@@ -61,6 +61,17 @@ jobs:
           code=$(printf '%s\n' "$files" | grep -vE '^(README|CHANGELOG|SECURITY|CLAUDE)\.md$|^LICENSE$|^assets/|\.(gif|png)$' | grep -q . && echo true || echo false)
           echo "code=$code" >> "$GITHUB_OUTPUT"
 
+  install-script:
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true' && github.event.pull_request.draft != true
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/test-install.sh
+
   rust-check:
     needs: [changes]
     # Draft PRs are tested when marked ready for review.

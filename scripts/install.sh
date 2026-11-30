@@ -5,6 +5,13 @@ REPO="aouicher/graphmind"
 # Base URL of the release downloads, one directory per tag. Overridable for tests (e.g. a
 # file:// URL to a local fake release); with an override, neither gh nor a GitHub token is used.
 RELEASE_BASE="${GRAPHMIND_RELEASE_BASE:-https://github.com/${REPO}/releases/download}"
+# GRAPHMIND_RELEASE_BASE points the download at another place (the tests use file:// URLs).
+# The binary and its SHA256SUMS then come from the same place, so the checksum only guards
+# against a corrupted download.
+CURL_TLS=()
+if [ -z "${GRAPHMIND_RELEASE_BASE:-}" ]; then
+    CURL_TLS=(--proto '=https' --proto-redir '=https' --tlsv1.2)
+fi
 INSTALL_DIR="${GRAPHMIND_INSTALL_DIR:-$HOME/.local/bin}"
 BINARY="graphmind"
 
@@ -53,9 +60,9 @@ get_latest_version() {
     local url="https://api.github.com/repos/${REPO}/releases/latest"
     if command -v curl &>/dev/null; then
         if [ -n "$header" ]; then
-            curl -fsSL -H "$header" "$url" | grep '"tag_name"' | head -1 | sed 's/.*"tag_name": *"//;s/".*//'
+            curl -fsSL ${CURL_TLS[@]+"${CURL_TLS[@]}"} -H "$header" "$url" | grep '"tag_name"' | head -1 | sed 's/.*"tag_name": *"//;s/".*//'
         else
-            curl -fsSL "$url" | grep '"tag_name"' | head -1 | sed 's/.*"tag_name": *"//;s/".*//'
+            curl -fsSL ${CURL_TLS[@]+"${CURL_TLS[@]}"} "$url" | grep '"tag_name"' | head -1 | sed 's/.*"tag_name": *"//;s/".*//'
         fi
     elif command -v wget &>/dev/null; then
         wget -qO- "$url" | grep '"tag_name"' | head -1 | sed 's/.*"tag_name": *"//;s/".*//'
@@ -73,16 +80,16 @@ download() {
         asset_name="$(basename "$url")"
         version_tag="$(echo "$url" | sed 's|.*/download/\([^/]*\)/.*|\1|')"
         if gh release download "$version_tag" --repo "${REPO}" -p "$asset_name" -D "$(dirname "$dest")" --clobber 2>/dev/null; then
-            mv "$(dirname "$dest")/$asset_name" "$dest"
+            [ "$(dirname "$dest")/$asset_name" = "$dest" ] || mv "$(dirname "$dest")/$asset_name" "$dest"
             return 0
         fi
     fi
 
     if command -v curl &>/dev/null; then
         if [ -n "$header" ]; then
-            curl -fsSL -H "$header" -H "Accept: application/octet-stream" -o "$dest" "$url"
+            curl -fsSL ${CURL_TLS[@]+"${CURL_TLS[@]}"} -H "$header" -H "Accept: application/octet-stream" -o "$dest" "$url"
         else
-            curl -fsSL -o "$dest" "$url"
+            curl -fsSL ${CURL_TLS[@]+"${CURL_TLS[@]}"} -o "$dest" "$url"
         fi
     else
         wget -qO "$dest" "$url"
@@ -140,6 +147,8 @@ sha256_of() {
 
 # Prints the SHA-256 that the SHA256SUMS file $1 (sha256sum format) lists for asset $2, in
 # lowercase. Fails on a malformed line, on a name listed twice, and when $2 isn't listed.
+# Prints the checksum SHA256SUMS lists for ASSET and returns 0; on failure prints the reason
+# (no error prefix) and returns 1. Same rules as releases.rs (expected_sha256): keep them in sync.
 expected_sha256() {
     local sums="$1" asset="$2" line hash name expected="" names=$'\n'
     while IFS= read -r line || [ -n "$line" ]; do
@@ -152,8 +161,8 @@ expected_sha256() {
         else
             hash="" name=""
         fi
-        if ! [[ "$hash" =~ ^[0-9a-fA-F]{64}$ ]] || [ -z "$name" ]; then
-            echo "Malformed line in the release's SHA256SUMS: ${line}"
+        if ! [[ "$hash" =~ ^[[:xdigit:]]{64}$ ]] || [ -z "$name" ]; then
+            echo "Malformed line in the release's SHA256SUMS: \"${line}\""
             return 1
         fi
         if [[ "$names" == *$'\n'"$name"$'\n'* ]]; then
@@ -201,13 +210,14 @@ main() {
     command -v sha256sum &>/dev/null || command -v shasum &>/dev/null \
         || error "sha256sum or shasum is required to verify the download"
 
+    [ -n "${GRAPHMIND_RELEASE_BASE:-}" ] && warn "GRAPHMIND_RELEASE_BASE is set: downloading from ${RELEASE_BASE}; the checksum only guards against corruption"
+
     TMP_DIR="$(mktemp -d)"
     trap cleanup EXIT
 
-    # SHA256SUMS is fetched before the binary, so a release published in between can't pair
-    # one release's checksums with another's binary.
+    # SHA256SUMS first: a release published without it fails before the binary is downloaded.
     download "${RELEASE_BASE}/${version}/SHA256SUMS" "${TMP_DIR}/SHA256SUMS" \
-        || error "Could not download SHA256SUMS for ${version}: this release has no SHA256SUMS: install a release published with checksums or build from source"
+        || error "Could not download SHA256SUMS for ${version}. Releases up to 0.3.10 have none: install a later release or build from source"
 
     info "Downloading ${download_url}"
     download "$download_url" "${TMP_DIR}/${BINARY}" || error "Download failed. Check that release ${version} has a binary for ${platform}"

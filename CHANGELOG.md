@@ -8,13 +8,13 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 ### Changed
 
 - **The instruction block `graphmind setup` writes to `~/.claude/CLAUDE.md` asks for `--priority` only on the few facts every session needs.** It said to use it for "critical always-needed facts", while the hooks, the MCP server and the `/gm-memory` skill already asked for the few: every priority fact is injected into every session, so each extra one crowds out the others.
-- **The install script checks the downloaded CLI against the release's `SHA256SUMS` before installing it**, like the desktop app and `graphmind update`: it refuses a binary that doesn't match, a release without `SHA256SUMS`, and a `SHA256SUMS` that doesn't list the binary or is malformed, and installs nothing. It needs `sha256sum` or `shasum`. Releases up to 0.3.10 have no `SHA256SUMS`, so the script refuses to install them.
+- **The install script checks the downloaded CLI against the release's `SHA256SUMS` before installing it**, like the desktop app and `graphmind update`. It refuses a binary that doesn't match, a release without `SHA256SUMS`, and a `SHA256SUMS` that doesn't list the binary or is malformed, and installs nothing. It needs `sha256sum` or `shasum`, and downloads over https only. This protects against a corrupted or swapped download, not against a compromised release (`SHA256SUMS` is not signed).
 
 ### Upgrading
 
 Run `graphmind setup` to refresh the block in `~/.claude/CLAUDE.md`; a block you edited is left as you set it.
 
-To install 0.3.10 or earlier, download the binary from its GitHub release or build from source: the install script refuses releases without `SHA256SUMS`.
+The install script no longer installs 0.3.10 or earlier (they have no `SHA256SUMS`), which reverses the advice in 0.3.11 to use it to go back to those versions. Download the binary from that release's GitHub page and put it in `~/.local/bin`, or build from source: both skip the checksum check.
 
 ## [0.3.12] - 2026-11-30
 
