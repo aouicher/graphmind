@@ -483,12 +483,6 @@ fn prompt_hook_searches_do_not_count_recalls() {
 /// writes into it a moment later. During a burst of session starts, deleting it made that write fail.
 #[test]
 fn session_hook_keeps_new_empty_state_folders() {
-
-/// A resumed or forked session already holds the SessionStart briefing in its restored transcript: the hook prints
-/// nothing and keeps the session's shown-state. Startup, /clear and compaction still brief, and so does an input
-/// without a `source` or that is not a JSON object.
-#[test]
-fn session_hook_skips_only_resume_and_fork() {
     if std::process::Command::new("jq").arg("--version").output().is_err() {
         return; // the hooks need jq
     }
@@ -507,6 +501,21 @@ fn session_hook_skips_only_resume_and_fork() {
     assert!(fresh.is_dir(), "a new empty state folder of another session is kept");
     let shown = std::fs::read_to_string(state.join("s1/priority-ids")).unwrap();
     assert!(!shown.trim().is_empty(), "shown ids recorded");
+}
+
+/// A resumed or forked session already holds the SessionStart briefing in its restored transcript: the hook prints
+/// nothing and keeps the session's shown-state. Startup, /clear and compaction still brief, and so does an input
+/// without a `source` or that is not a JSON object.
+#[test]
+fn session_hook_skips_only_resume_and_fork() {
+    if std::process::Command::new("jq").arg("--version").output().is_err() {
+        return; // the hooks need jq
+    }
+    let env = CliTestEnv::new();
+    current_setup(&env);
+    let project = env.fixture_path();
+    env.run_ok(&["install", "hook-claude"]);
+    env.run_ok(&["memory", "add", "deploy pipeline uses terraform apply", "--slug", "hooks-test", "--priority"]);
 
     for source in ["startup", "clear", "compact"] {
         let out = run_hook(&env, "graphmind-session.sh", &project, &json!({"session_id": "s1", "source": source}));
