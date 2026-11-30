@@ -2,7 +2,7 @@ use graphmind_config::{paths, Registry};
 use super::resolve_project_slug;
 use graphmind_config::config::{EmbeddingMode, load_config};
 use colored::Colorize;
-use graphmind_db::builder::{script_language, BuildOptions, BuildResult, GraphBuilder};
+use graphmind_db::builder::{is_indexed_name, script_language, BuildOptions, BuildResult, GraphBuilder};
 use graphmind_db::queries::{GraphQueries, SymbolRow};
 use graphmind_db::schema::init_database;
 use graphmind_embeddings::factory::create_engine;
@@ -631,16 +631,6 @@ fn run_embedding_for_files(
     sync_embeddings(engine.as_ref(), &store, &model, wanted, Some(changed_rel_paths), config, None);
 }
 
-/// Extensions `build --watch` rebuilds on: the ones LANGUAGE_MAP in builder.rs indexes.
-const WATCHED_EXTS: [&str; 47] = [
-    ".ts", ".tsx", ".js", ".jsx", ".mjs", ".py", ".go", ".rs", ".rb",
-    ".tf", ".tfvars", ".yml", ".yaml", ".md", ".c", ".h", ".m", ".mm",
-    ".java", ".php", ".swift", ".sh", ".bash", ".zsh", ".pl", ".pm",
-    ".html", ".htm", ".toml", ".sql", ".cpp", ".cc", ".cxx", ".hpp",
-    ".hh", ".cs", ".kt", ".kts", ".dart", ".scala", ".sc", ".r", ".R",
-    ".graphql", ".gql", ".ps1", ".psm1",
-];
-
 /// Directory names `build --watch` ignores anywhere inside the project.
 const EXCLUDED_DIRS: [&str; 20] = [
     "node_modules", "dist", "build", "out", ".git", ".next", ".nuxt",
@@ -659,17 +649,17 @@ fn in_excluded_dir(path: &Path, root: &Path) -> bool {
     })
 }
 
-/// Whether a changed path makes `build --watch` rebuild: a file with a watched extension, or an
-/// extensionless shell script, known by its `#!` line as the builder reads it. A deleted
-/// extensionless path can't be read any more, so it counts when `was_indexed` says the graph has
-/// it. Dotfiles, which the build skips, and paths in an excluded directory of the project at
-/// `root` never count.
+/// Whether a changed path makes `build --watch` rebuild: a file the builder indexes by name
+/// (extension or known name such as `Dockerfile`), or an extensionless file that is a shell
+/// script by its `#!` line as the builder reads it, or that the graph holds (`was_indexed`): a
+/// deleted file can't be read any more, and one that lost its `#!` line must leave the graph.
+/// Dotfiles, which the build skips, and paths in an excluded directory of the project at `root`
+/// never count.
 fn is_watched(path: &Path, root: &Path, was_indexed: impl Fn(&Path) -> bool) -> bool {
     if in_excluded_dir(path, root) {
         return false;
     }
-    let s = path.to_string_lossy();
-    if WATCHED_EXTS.iter().any(|ext| s.ends_with(ext)) {
+    if path.file_name().is_some_and(|n| is_indexed_name(&n.to_string_lossy())) {
         return true;
     }
     let is_dotfile = path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'));
@@ -677,7 +667,7 @@ fn is_watched(path: &Path, root: &Path, was_indexed: impl Fn(&Path) -> bool) -> 
         return false;
     }
     match std::fs::symlink_metadata(path) {
-        Ok(meta) => meta.is_file() && script_language(path).is_some(),
+        Ok(meta) => meta.is_file() && (script_language(path).is_some() || was_indexed(path)),
         Err(_) => was_indexed(path),
     }
 }
@@ -715,13 +705,18 @@ fn watch_project(slug: &str) {
     println!("{} Watching for changes... (Ctrl+C to stop)", ">>".cyan().bold());
 
     let root = PathBuf::from(&project.path);
-    // A deleted extensionless file can't be read for its `#!` line: it counts when the graph has it.
+    // An extensionless file that can't be read as a script any more (deleted, or its `#!` line
+    // gone) counts when the graph has it. The database opens on first use, once.
     let graph_db_path = paths::graph_db_path(slug);
+    let graph_db = std::cell::OnceCell::new();
     let was_indexed = |path: &Path| -> bool {
         let Ok(rel) = path.strip_prefix(&project.path) else { return false };
-        init_database(&graph_db_path.to_string_lossy())
-            .map(|db| GraphQueries::new(&db).is_indexed_file(&rel.to_string_lossy()))
-            .unwrap_or(false)
+        let db = graph_db.get_or_init(|| {
+            init_database(&graph_db_path.to_string_lossy())
+                .map_err(|e| eprintln!("{} Cannot open the graph database: {}", "Error:".red().bold(), e))
+                .ok()
+        });
+        db.as_ref().is_some_and(|db| GraphQueries::new(db).is_indexed_file(&rel.to_string_lossy()))
     };
 
     loop {
@@ -799,6 +794,10 @@ mod watch_tests {
         assert!(is_watched(&dir.path().join("src/app.ts"), dir.path(), never));
         assert!(is_watched(&dir.path().join("deploy.sh"), dir.path(), never));
         assert!(!is_watched(&dir.path().join("notes.txt"), dir.path(), never));
+        // Known by name, and the case-sensitive `.R`.
+        assert!(is_watched(&dir.path().join("docker/Dockerfile"), dir.path(), never));
+        assert!(is_watched(&dir.path().join("stats.R"), dir.path(), never));
+        assert!(is_watched(&dir.path().join("stats.r"), dir.path(), never));
         assert!(!is_watched(&dir.path().join("node_modules/pkg/index.ts"), dir.path(), never));
     }
 
@@ -814,6 +813,11 @@ mod watch_tests {
         assert!(is_watched(&write("deploy", "#!/usr/bin/env -S zsh -e\n"), dir.path(), never));
         assert!(!is_watched(&write("NOTES", "plain text\n"), dir.path(), never));
         assert!(!is_watched(&write("tool", "#!/usr/bin/env python3\n"), dir.path(), never));
+        // A file the graph holds that stopped being a script (its `#!` line removed, or turned
+        // into python) still rebuilds, so the next build drops it.
+        let was_script = |p: &Path| p.ends_with("tool") || p.ends_with("NOTES");
+        assert!(is_watched(&dir.path().join("tool"), dir.path(), was_script));
+        assert!(is_watched(&dir.path().join("NOTES"), dir.path(), was_script));
         // The build skips dotfiles, so a change to one never starts a rebuild.
         assert!(!is_watched(&write(".envrc", "#!/bin/sh\n"), dir.path(), never));
         // A folder named like a script isn't a file.

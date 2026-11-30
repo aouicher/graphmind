@@ -61,16 +61,22 @@ fn extensionless_shell_scripts_are_indexed_by_their_shebang() {
     assert!(rows.iter().all(|(f, _)| f != "NOTES" && f != "bin/tool"), "only shell scripts: {rows:?}");
 }
 
+/// A link without an extension is not read for its `#!` line, whether it points outside the
+/// project or at a script inside it: only the regular file is indexed.
 #[test]
-fn a_linked_script_is_read_only_when_it_resolves_inside_the_project() {
+fn an_extensionless_symlink_is_never_indexed() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("proj");
     std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("real"), "#!/bin/sh\nreal_fn() { :; }\n").unwrap();
+    symlink("real", project.join("alias")).unwrap();
     std::fs::write(dir.path().join("outside"), "#!/bin/sh\noutside_secret_fn() { :; }\n").unwrap();
     symlink(dir.path().join("outside"), project.join("leak")).unwrap();
 
     let rows = build_and_list(&dir.path().join("work"), &project);
     assert!(rows.iter().all(|(f, n)| f != "leak" && n != "outside_secret_fn"), "content outside the project leaked: {rows:?}");
+    assert!(has(&rows, "real", "real_fn"), "{rows:?}");
+    assert!(rows.iter().all(|(f, _)| f != "alias"), "an in-project link was indexed: {rows:?}");
 }
 
 #[test]

@@ -99,6 +99,20 @@ fn extension_to_language(ext: &str) -> Option<&'static str> {
     LANGUAGE_MAP.iter().find(|(e, _)| *e == ext).map(|(_, l)| *l)
 }
 
+/// The extension of a file name with its dot (`.ts`), or "" when it has none.
+fn dotted_extension(name: &str) -> String {
+    Path::new(name).extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default()
+}
+
+/// Whether the file name alone (extension, or a known name such as `Dockerfile`) makes the
+/// builder index it. Extensionless scripts are decided by their `#!` line instead, see
+/// `script_language`. `build --watch` uses it too.
+pub fn is_indexed_name(name: &str) -> bool {
+    extension_to_language(&dotted_extension(name)).or_else(|| extension_to_language(name)).is_some()
+}
+
 /// The language of a script named without an extension (`bin/deploy`), from its `#!` line:
 /// `#!/bin/sh`, `#!/bin/bash`, `#!/usr/bin/env bash`, `#!/usr/bin/env -S zsh -e`. Only shells
 /// the bash parser reads; any other interpreter, or no `#!`, gives None.
@@ -694,14 +708,13 @@ impl GraphBuilder {
                 accepted.insert(entry.path().strip_prefix(&root).unwrap_or(entry.path()).to_path_buf());
             }
             let name = entry.file_name().to_string_lossy().to_string();
-            let ext = Path::new(&name).extension()
-                .map(|e| format!(".{}", e.to_string_lossy()))
-                .unwrap_or_default();
+            let ext = dotted_extension(&name);
             // A file with no extension and no known name may still be a script: read its `#!`
             // line. Only regular files: a link's target is checked further down, before any read.
+            let by_shebang = if ext.is_empty() && !is_link { script_language(entry.path()) } else { None };
             let Some(language) = extension_to_language(&ext)
                 .or_else(|| extension_to_language(&name))
-                .or_else(|| if ext.is_empty() && !is_link { script_language(entry.path()) } else { None })
+                .or(by_shebang)
             else {
                 continue;
             };
