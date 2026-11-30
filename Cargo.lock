@@ -2018,6 +2018,7 @@ dependencies = [
  "graphmind-memory",
  "notify",
  "notify-debouncer-mini",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",

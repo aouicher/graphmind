@@ -27,33 +27,32 @@ pub fn release_download_url(version: &str) -> String {
 
 /// The project's Ed25519 public key, as 64 hex characters, that signs each release's SHA256SUMS
 /// into `SHA256SUMS.sig` (a raw 64-byte signature). The owner sets it after generating the key
-/// pair (scripts/release-key.md). Empty: SHA256SUMS.sig is not checked.
+/// pair (scripts/release-key.md).
 const RELEASE_PUBLIC_KEY_HEX: &str = "6d9456d767cf99fb5999ad93f0de9e8ad984692542d58c1c4553856b8bfc7778";
 
 /// Downloads `{release_url}/{asset}` to `dest` with curl (plus `extra_curl_args`) and checks it
-/// against the SHA-256 that `{release_url}/SHA256SUMS` lists for `asset`. When the release public
-/// key is set, SHA256SUMS must also be signed by it (`{release_url}/SHA256SUMS.sig`). SHA256SUMS
-/// is fetched first: if `latest` moves to a new release before the asset is downloaded, the asset
-/// doesn't match it and this fails. On failure `dest` may hold the unverified download; the
-/// caller removes it.
+/// against the SHA-256 that `{release_url}/SHA256SUMS` lists for `asset`. SHA256SUMS must also be
+/// signed by the release public key (`{release_url}/SHA256SUMS.sig`). SHA256SUMS is fetched first:
+/// if `latest` moves to a new release before the asset is downloaded, the asset doesn't match it
+/// and this fails. On failure `dest` may hold the unverified download; the caller removes it.
 pub fn download_verified_asset(release_url: &str, asset: &str, dest: &Path, extra_curl_args: &[&str]) -> Result<(), String> {
     let public_key = parse_public_key(RELEASE_PUBLIC_KEY_HEX)?;
-    download_checked_asset(release_url, asset, dest, extra_curl_args, public_key.as_ref())
+    download_asset_signed_by(release_url, asset, dest, extra_curl_args, &public_key)
 }
 
-fn download_checked_asset(
+/// [`download_verified_asset`] with the release key given by the caller instead of the one built
+/// into graphmind, so tests can check a release they sign with a throwaway key.
+pub fn download_asset_signed_by(
     release_url: &str,
     asset: &str,
     dest: &Path,
     extra_curl_args: &[&str],
-    public_key: Option<&[u8; 32]>,
+    public_key: &[u8; 32],
 ) -> Result<(), String> {
     let sums = fetch(&format!("{release_url}/SHA256SUMS"), extra_curl_args)?;
-    if let Some(public_key) = public_key {
-        let sig_url = format!("{release_url}/SHA256SUMS.sig");
-        let signature = fetch(&sig_url, extra_curl_args).map_err(|e| format!("Could not download SHA256SUMS.sig: {e}"))?;
-        verify_sums_signature(public_key, &sums, &signature)?;
-    }
+    let sig_url = format!("{release_url}/SHA256SUMS.sig");
+    let signature = fetch(&sig_url, extra_curl_args).map_err(|e| format!("Could not download SHA256SUMS.sig: {e}"))?;
+    verify_sums_signature(public_key, &sums, &signature)?;
 
     let asset_url = format!("{release_url}/{asset}");
     let status = curl(extra_curl_args)
@@ -94,11 +93,8 @@ fn fetch(url: &str, extra_curl_args: &[&str]) -> Result<Vec<u8>, String> {
     Ok(output.stdout)
 }
 
-/// The 32-byte Ed25519 public key that `hex` spells, or `None` when `hex` is empty.
-fn parse_public_key(hex: &str) -> Result<Option<[u8; 32]>, String> {
-    if hex.is_empty() {
-        return Ok(None);
-    }
+/// The 32-byte Ed25519 public key that `hex` spells.
+fn parse_public_key(hex: &str) -> Result<[u8; 32], String> {
     let invalid = || "The release public key built into graphmind is not 64 hex characters".to_string();
     if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(invalid());
@@ -107,7 +103,7 @@ fn parse_public_key(hex: &str) -> Result<Option<[u8; 32]>, String> {
     for (i, byte) in key.iter_mut().enumerate() {
         *byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).map_err(|_| invalid())?;
     }
-    Ok(Some(key))
+    Ok(key)
 }
 
 /// Checks that `signature` is `public_key`'s raw Ed25519 signature of `sums`.
@@ -270,14 +266,17 @@ mod tests {
     const ASSET: &str = "graphmind-cli-test";
 
     /// A release in `dir/release` as a `file://` URL, holding `ASSET` and, when `sums` is given, a
-    /// `SHA256SUMS` that it makes from the asset's SHA-256.
+    /// `SHA256SUMS` that it makes from the asset's SHA-256, signed by [`trusted_key`] into
+    /// `SHA256SUMS.sig`.
     fn release(dir: &Path, sums: Option<fn(&str) -> String>) -> String {
         let release = dir.join("release");
         std::fs::create_dir_all(&release).unwrap();
         std::fs::write(release.join(ASSET), "the asset").unwrap();
         if let Some(sums) = sums {
             let hash = sha256_file(&release.join(ASSET)).unwrap();
-            std::fs::write(release.join("SHA256SUMS"), sums(&hash)).unwrap();
+            let sums = sums(&hash);
+            std::fs::write(release.join("SHA256SUMS"), &sums).unwrap();
+            std::fs::write(release.join("SHA256SUMS.sig"), key_pair(TRUSTED_SEED).0.sign(sums.as_bytes())).unwrap();
         }
         format!("file://{}", release.display())
     }
@@ -288,7 +287,7 @@ mod tests {
         let dest = dir.path().join("dest");
         let url = release(dir.path(), Some(|hash| format!("{hash}  other-asset\n{hash}  {ASSET}\n")));
 
-        download_checked_asset(&url, ASSET, &dest, &[], None).unwrap();
+        download_asset_signed_by(&url, ASSET, &dest, &[], &trusted_key()).unwrap();
         assert_eq!(std::fs::read_to_string(&dest).unwrap(), "the asset");
     }
 
@@ -297,7 +296,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let url = release(dir.path(), Some(|_| format!("{}  {ASSET}\n", "0".repeat(64))));
 
-        let err = download_checked_asset(&url, ASSET, &dir.path().join("dest"), &[], None).unwrap_err();
+        let err = download_asset_signed_by(&url, ASSET, &dir.path().join("dest"), &[], &trusted_key()).unwrap_err();
         assert!(err.starts_with(&format!("Checksum mismatch for {ASSET}: expected 000")), "{err}");
     }
 
@@ -306,7 +305,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let url = release(dir.path(), Some(|hash| format!("{hash}  other-asset\n")));
 
-        let err = download_checked_asset(&url, ASSET, &dir.path().join("dest"), &[], None).unwrap_err();
+        let err = download_asset_signed_by(&url, ASSET, &dir.path().join("dest"), &[], &trusted_key()).unwrap_err();
         assert_eq!(err, format!("{ASSET} is not listed in the release's SHA256SUMS"));
     }
 
@@ -316,24 +315,31 @@ mod tests {
         let dest = dir.path().join("dest");
         let url = release(dir.path(), None);
 
-        let err = download_checked_asset(&url, ASSET, &dest, &[], None).unwrap_err();
+        let err = download_asset_signed_by(&url, ASSET, &dest, &[], &trusted_key()).unwrap_err();
         assert_eq!(err, format!("Failed to download {url}/SHA256SUMS"));
         assert!(!dest.exists());
     }
 
-    /// A throwaway Ed25519 key pair: its signing half and its 32-byte public key.
-    fn key_pair() -> (ring::signature::Ed25519KeyPair, [u8; 32]) {
+    /// The seed of the key that [`release`] signs with.
+    const TRUSTED_SEED: u8 = 1;
+
+    /// The Ed25519 key pair that `seed` makes: its signing half and its 32-byte public key.
+    fn key_pair(seed: u8) -> (ring::signature::Ed25519KeyPair, [u8; 32]) {
         use ring::signature::KeyPair;
-        let pkcs8 = ring::signature::Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
-        let pair = ring::signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        let pair = ring::signature::Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).unwrap();
         let public_key = pair.public_key().as_ref().try_into().unwrap();
         (pair, public_key)
     }
 
+    /// The public key that [`release`] signs with.
+    fn trusted_key() -> [u8; 32] {
+        key_pair(TRUSTED_SEED).1
+    }
+
     #[test]
     fn a_signature_of_the_sums_by_the_key_is_accepted_and_anything_else_refused() {
-        let (pair, public_key) = key_pair();
-        let (_, other_key) = key_pair();
+        let (pair, public_key) = key_pair(1);
+        let (_, other_key) = key_pair(2);
         let sums = b"abc  graphmind-cli-linux-x64\n";
         let signature = pair.sign(sums);
         let signature = signature.as_ref();
@@ -350,54 +356,36 @@ mod tests {
     }
 
     #[test]
-    fn the_shipped_public_key_is_unset_or_valid() {
+    fn the_shipped_public_key_is_valid() {
         assert!(parse_public_key(RELEASE_PUBLIC_KEY_HEX).is_ok());
     }
 
     #[test]
-    fn the_public_key_is_unset_when_empty_and_refused_unless_32_bytes_of_hex() {
-        assert_eq!(parse_public_key(""), Ok(None));
+    fn the_public_key_is_refused_unless_32_bytes_of_hex() {
         let hex = "00ff".repeat(16);
         let mut expected = [0u8; 32];
         expected.iter_mut().skip(1).step_by(2).for_each(|b| *b = 0xff);
-        assert_eq!(parse_public_key(&hex), Ok(Some(expected)));
-        assert_eq!(parse_public_key(&hex.to_uppercase()), Ok(Some(expected)));
-        for bad in [&hex[2..], &format!("{hex}00"), &format!("{}g", &hex[1..]), &format!("{}é", &hex[2..]), " "] {
+        assert_eq!(parse_public_key(&hex), Ok(expected));
+        assert_eq!(parse_public_key(&hex.to_uppercase()), Ok(expected));
+        for bad in ["", &hex[2..], &format!("{hex}00"), &format!("{}g", &hex[1..]), &format!("{}é", &hex[2..]), " "] {
             assert!(parse_public_key(bad).unwrap_err().contains("not 64 hex characters"), "{bad:?}");
         }
     }
 
-    /// A release made by `release`, with `SHA256SUMS.sig` signed by `pair` when one is given.
-    fn signed_release(dir: &Path, pair: Option<&ring::signature::Ed25519KeyPair>) -> String {
-        let url = release(dir, Some(|hash| format!("{hash}  {ASSET}\n")));
-        if let Some(pair) = pair {
-            let sums = std::fs::read(dir.join("release/SHA256SUMS")).unwrap();
-            std::fs::write(dir.join("release/SHA256SUMS.sig"), pair.sign(&sums)).unwrap();
-        }
-        url
-    }
-
     #[test]
-    fn with_a_public_key_an_asset_whose_sums_it_signed_is_downloaded() {
-        let dir = tempfile::tempdir().unwrap();
-        let dest = dir.path().join("dest");
-        let (pair, public_key) = key_pair();
-        let url = signed_release(dir.path(), Some(&pair));
-
-        download_checked_asset(&url, ASSET, &dest, &[], Some(&public_key)).unwrap();
-        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "the asset");
-    }
-
-    #[test]
-    fn with_a_public_key_unsigned_or_wrongly_signed_sums_are_refused_before_the_asset_is_downloaded() {
-        let (pair, _) = key_pair();
-        let (_, public_key) = key_pair();
-        for signer in [None, Some(&pair)] {
+    fn unsigned_or_wrongly_signed_sums_are_refused_before_the_asset_is_downloaded() {
+        for signer in [None, Some(key_pair(2).0)] {
             let dir = tempfile::tempdir().unwrap();
             let dest = dir.path().join("dest");
-            let url = signed_release(dir.path(), signer);
+            let url = release(dir.path(), Some(|hash| format!("{hash}  {ASSET}\n")));
+            let sums = std::fs::read(dir.path().join("release/SHA256SUMS")).unwrap();
+            let sig = dir.path().join("release/SHA256SUMS.sig");
+            match &signer {
+                None => std::fs::remove_file(&sig).unwrap(),
+                Some(pair) => std::fs::write(&sig, pair.sign(&sums)).unwrap(),
+            }
 
-            let err = download_checked_asset(&url, ASSET, &dest, &[], Some(&public_key)).unwrap_err();
+            let err = download_asset_signed_by(&url, ASSET, &dest, &[], &trusted_key()).unwrap_err();
             let expected = match signer {
                 None => format!("Could not download SHA256SUMS.sig: Failed to download {url}/SHA256SUMS.sig"),
                 Some(_) => "The release's SHA256SUMS signature is invalid".to_string(),
@@ -430,7 +418,7 @@ mod tests {
         run(r#""$OPENSSL" pkeyutl -sign -inkey release-signing.pem -rawin -in SHA256SUMS -out SHA256SUMS.sig"#);
         let hex = run(r#""$OPENSSL" pkey -in release-signing.pem -pubout -outform DER | tail -c 32 | xxd -p -c 32"#);
 
-        let public_key = parse_public_key(String::from_utf8(hex).unwrap().trim()).unwrap().unwrap();
+        let public_key = parse_public_key(String::from_utf8(hex).unwrap().trim()).unwrap();
         let sums = std::fs::read(dir.path().join("SHA256SUMS")).unwrap();
         let signature = std::fs::read(dir.path().join("SHA256SUMS.sig")).unwrap();
         assert_eq!(signature.len(), 64);

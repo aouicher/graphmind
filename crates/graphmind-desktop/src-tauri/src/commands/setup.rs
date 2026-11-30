@@ -69,19 +69,29 @@ fn tmp_download_path(bin_path: &Path) -> PathBuf {
     ))
 }
 
-/// Downloads `<release_url>/<asset>` next to `bin_path` with curl (plus `extra_curl_args`), checks
-/// it against the release's `<release_url>/SHA256SUMS`, signs it on macOS, checks that it runs, then
-/// moves it into place. The download is removed on every failure, so no partial or unverified
-/// binary is left in a folder on PATH.
+/// [`install_download`] of `<release_url>/<asset>` checked against the release key built into
+/// graphmind.
 fn download_cli(
     release_url: &str,
     asset: &str,
     bin_path: &Path,
     extra_curl_args: &[&str],
 ) -> Result<(), String> {
+    install_download(bin_path, |tmp_path| {
+        download_verified_asset(release_url, asset, tmp_path, extra_curl_args)
+    })
+}
+
+/// Runs `download` into a temporary path next to `bin_path`, then makes the file executable,
+/// signs it on macOS, checks that it runs and moves it into place. The download is removed on
+/// every failure, so no partial or unverified binary is left in a folder on PATH.
+fn install_download(
+    bin_path: &Path,
+    download: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
     let tmp_path = tmp_download_path(bin_path);
     let result = (|| {
-        download_verified_asset(release_url, asset, &tmp_path, extra_curl_args)?;
+        download(&tmp_path)?;
 
         fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o755))
             .map_err(|e| e.to_string())?;
@@ -201,17 +211,34 @@ fn get_version(path: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use graphmind_config::releases::download_asset_signed_by;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
 
     const ASSET: &str = "graphmind-cli-test";
 
+    /// The throwaway Ed25519 key pair the test releases are signed with.
+    fn test_key() -> Ed25519KeyPair {
+        Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap()
+    }
+
+    /// [`download_cli`] for a release signed with [`test_key`].
+    fn download(release_url: &str, bin: &Path, extra_curl_args: &[&str]) -> Result<(), String> {
+        let public_key = test_key().public_key().as_ref().try_into().unwrap();
+        install_download(bin, |tmp_path| {
+            download_asset_signed_by(release_url, ASSET, tmp_path, extra_curl_args, &public_key)
+        })
+    }
+
     /// A release in `dir/release` as a `file://` URL: `ASSET` holding `content`, and a
-    /// `SHA256SUMS` made by `sums` from the asset's SHA-256.
+    /// `SHA256SUMS` made by `sums` from the asset's SHA-256, signed with [`test_key`] into
+    /// `SHA256SUMS.sig`.
     fn release_with(dir: &Path, content: &str, sums: impl FnOnce(&str) -> String) -> String {
         let release = dir.join("release");
         fs::create_dir_all(&release).unwrap();
         fs::write(release.join(ASSET), content).unwrap();
-        let hash = sha256_hex(content);
-        fs::write(release.join("SHA256SUMS"), sums(&hash)).unwrap();
+        let sums = sums(&sha256_hex(content));
+        fs::write(release.join("SHA256SUMS"), &sums).unwrap();
+        fs::write(release.join("SHA256SUMS.sig"), test_key().sign(sums.as_bytes())).unwrap();
         format!("file://{}", release.display())
     }
 
@@ -247,7 +274,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("graphmind");
 
-        download_cli(&fake_release(dir.path()), ASSET, &bin, &[]).unwrap();
+        download(&fake_release(dir.path()), &bin, &[]).unwrap();
 
         assert_eq!(get_version(&bin).as_deref(), Some("9.9.9"));
         assert_eq!(temp_files(dir.path()), Vec::<String>::new());
@@ -269,7 +296,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("graphmind");
 
-        assert!(download_cli(&fake_release(dir.path()), ASSET, &bin, HTTPS_ONLY).is_err());
+        assert!(download(&fake_release(dir.path()), &bin, HTTPS_ONLY).is_err());
         assert!(!bin.exists());
         assert_eq!(temp_files(dir.path()), Vec::<String>::new());
     }
@@ -283,14 +310,34 @@ mod tests {
         let script = "#!/bin/sh\necho graphmind 9.9.9\n";
 
         let wrong = release_with(dir.path(), script, |_| format!("{}  {ASSET}\n", "0".repeat(64)));
-        let err = download_cli(&wrong, ASSET, &bin, &[]).unwrap_err();
+        let err = download(&wrong, &bin, &[]).unwrap_err();
         assert!(err.starts_with(&format!("Checksum mismatch for {ASSET}: expected 000")), "{err}");
         assert!(!bin.exists());
         assert!(temp_files(dir.path()).is_empty());
 
         let unlisted = release_with(dir.path(), script, |hash| format!("{hash}  other-asset\n"));
-        let err = download_cli(&unlisted, ASSET, &bin, &[]).unwrap_err();
+        let err = download(&unlisted, &bin, &[]).unwrap_err();
         assert_eq!(err, format!("{ASSET} is not listed in the release's SHA256SUMS"));
+        assert!(!bin.exists());
+        assert!(temp_files(dir.path()).is_empty());
+    }
+
+    /// The download that `install_cli` runs checks the release key built into graphmind: a
+    /// release whose SHA256SUMS that key didn't sign is refused, and nothing is installed.
+    #[test]
+    fn download_cli_refuses_a_release_the_built_in_key_did_not_sign() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("graphmind");
+        let release = fake_release(dir.path());
+
+        let err = download_cli(&release, ASSET, &bin, &[]).unwrap_err();
+        assert_eq!(err, "The release's SHA256SUMS signature is invalid");
+        assert!(!bin.exists());
+        assert!(temp_files(dir.path()).is_empty());
+
+        fs::remove_file(dir.path().join("release").join("SHA256SUMS.sig")).unwrap();
+        let err = download_cli(&release, ASSET, &bin, &[]).unwrap_err();
+        assert!(err.starts_with("Could not download SHA256SUMS.sig"), "{err}");
         assert!(!bin.exists());
         assert!(temp_files(dir.path()).is_empty());
     }
@@ -303,15 +350,16 @@ mod tests {
         let bin = dir.path().join("graphmind");
 
         let missing = format!("file://{}", dir.path().join("missing").display());
-        assert!(download_cli(&missing, ASSET, &bin, &[]).is_err());
+        assert!(download(&missing, &bin, &[]).is_err());
         assert!(temp_files(dir.path()).is_empty(), "after a failed download");
 
         let not_a_binary = release_with(dir.path(), "not a binary", |hash| format!("{hash}  {ASSET}\n"));
-        assert!(download_cli(&not_a_binary, ASSET, &bin, &[]).is_err());
+        assert_eq!(download(&not_a_binary, &bin, &[]), Err("Downloaded binary failed verification".to_string()));
         assert!(temp_files(dir.path()).is_empty(), "after a failed verification");
 
         fs::create_dir_all(bin.join("occupied")).unwrap();
-        assert!(download_cli(&fake_release(dir.path()), ASSET, &bin, &[]).is_err());
+        assert!(download(&fake_release(dir.path()), &bin, &[]).is_err());
+        assert!(bin.join("occupied").is_dir());
         assert!(temp_files(dir.path()).is_empty(), "after a failed rename");
     }
 }
