@@ -341,7 +341,16 @@ jobs:
           retention-days: 1
 
   # The GitHub release is created only once the tests passed and every build succeeded, so a
-  # failing test or build publishes nothing.
+  # failing test or build publishes nothing. It is created as a draft: release-assets and
+  # publish-updater attach every asset to it, and publish-release makes it public last, so
+  # releases/latest never points at a release whose assets are still uploading. A draft creates no
+  # tag: on a manual run, publishing it creates the tag at --target ($GITHUB_SHA); on a tag push the
+  # tag already exists and --target is ignored.
+  #
+  # When a later job fails, the draft stays unpublished and nothing is public. To resume, re-run
+  # the failed jobs: uploads use --clobber and publish-release runs once they pass. To discard it,
+  # delete the draft (gh release delete <tag>); re-running the whole workflow also replaces it.
+  # `released` means the draft exists.
   release:
     needs: [rust-check, verify-tag-on-main, integration, e2e-setup, e2e-cli, rust-build, desktop-build]
     if: needs.verify-tag-on-main.outputs.on_main == 'true'
@@ -352,12 +361,27 @@ jobs:
       prerelease: ${{ steps.create.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v4
-      - name: Create GitHub release
+      - name: Create GitHub release (draft)
         id: create
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ env.RELEASE_TAG }}
+          REPO: ${{ github.repository }}
         run: |
+          set -o pipefail
+          # A published release of this tag is never replaced.
+          if gh api "repos/$REPO/releases/tags/$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG is already published." >&2
+            exit 1
+          fi
+          # Drafts of this tag left by an earlier failed run are deleted: a second draft for the
+          # same tag can come back with an untagged-* tag name, and gh resolves a tag to one draft.
+          gh api --paginate "repos/$REPO/releases" \
+            | jq -r --arg t "$TAG" '.[] | select(.draft and .tag_name == $t) | .id' \
+            | while read -r id; do
+                echo "Deleting stale draft $id of $TAG"
+                gh api --method DELETE "repos/$REPO/releases/$id"
+              done
           # Notes: the version's CHANGELOG.md entry, else GitHub's generated list.
           NOTES=(--generate-notes)
           scripts/changelog-section.sh "${TAG#v}" > "$RUNNER_TEMP/notes.md"
@@ -367,9 +391,14 @@ jobs:
           PRERELEASE="false"
           if [[ "$TAG" == *"-rc"* ]]; then
             PRERELEASE="true"
-            gh release create "$TAG" --target "$GITHUB_SHA" "${NOTES[@]}" --title "$TAG" --prerelease
+            gh release create "$TAG" --draft --target "$GITHUB_SHA" "${NOTES[@]}" --title "$TAG" --prerelease
           else
-            gh release create "$TAG" --target "$GITHUB_SHA" "${NOTES[@]}" --title "$TAG"
+            gh release create "$TAG" --draft --target "$GITHUB_SHA" "${NOTES[@]}" --title "$TAG"
+          fi
+          DRAFT=$(gh release view "$TAG" --repo "$REPO" --json tagName,isDraft -q '"\(.tagName) \(.isDraft)"')
+          if [ "$DRAFT" != "$TAG true" ]; then
+            echo "Expected a draft of $TAG, got: $DRAFT" >&2
+            exit 1
           fi
           echo "released=true" >> "$GITHUB_OUTPUT"
           echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
@@ -512,8 +541,56 @@ jobs:
           artifacts/graphmind-x86_64-unknown-linux-gnu/graphmind-x86_64-unknown-linux-gnu --version
           echo "Linux binary OK"
 
+  # Publishes the draft once every asset is on it. An rc skips verify-formula and publish-updater
+  # and is published as a prerelease, which never becomes releases/latest.
+  publish-release:
+    needs: [release, release-assets, verify-formula, publish-updater]
+    if: >-
+      !cancelled()
+      && needs.release.outputs.released == 'true'
+      && needs.release-assets.result == 'success'
+      && (needs.release.outputs.prerelease == 'true'
+          || (needs.verify-formula.result == 'success' && needs.publish-updater.result == 'success'))
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.release.outputs.tag }}
+          PRERELEASE: ${{ needs.release.outputs.prerelease }}
+          REPO: ${{ github.repository }}
+        run: |
+          ASSETS=$(gh release view "$TAG" --repo "$REPO" --json assets -q '.assets[].name')
+          REQUIRED=(graphmind-cli-macos-arm64 graphmind-cli-macos-x64 graphmind-cli-linux-x64 graphmind-cli-windows-x64.exe SHA256SUMS)
+          if [ "$PRERELEASE" = "false" ]; then
+            REQUIRED+=(latest.json)
+          fi
+          for asset in "${REQUIRED[@]}"; do
+            if ! grep -qxF "$asset" <<<"$ASSETS"; then
+              echo "$asset is missing from the draft of $TAG; not publishing." >&2
+              exit 1
+            fi
+          done
+          if [ "$PRERELEASE" = "true" ]; then
+            gh release edit "$TAG" --repo "$REPO" --draft=false
+          else
+            gh release edit "$TAG" --repo "$REPO" --draft=false --latest
+          fi
+          # The tag exists now (created by the publication on a manual run) and must be the
+          # commit that was built.
+          for _ in 1 2 3 4 5; do
+            TAGGED=$(gh api "repos/$REPO/commits/$TAG" --jq .sha 2>/dev/null) && break
+            sleep 3
+          done
+          if [ "$TAGGED" != "$GITHUB_SHA" ]; then
+            echo "Tag $TAG points at '$TAGGED', expected $GITHUB_SHA." >&2
+            exit 1
+          fi
+
+  # The Homebrew formula and cask point at the release's public download URLs, so they are
+  # pushed once the release is published.
   publish-homebrew:
-    needs: [release, release-assets, verify-formula]
+    needs: [release, release-assets, verify-formula, publish-release]
     if: needs.release.outputs.released == 'true' && needs.release.outputs.prerelease == 'false'
     runs-on: ubuntu-latest
     steps:
@@ -574,7 +651,7 @@ jobs:
           fi
 
   publish-cask:
-    needs: [release, release-assets, desktop-build]
+    needs: [release, release-assets, desktop-build, publish-release]
     if: needs.release.outputs.released == 'true' && needs.release.outputs.prerelease == 'false'
     runs-on: ubuntu-latest
     steps:
@@ -629,6 +706,8 @@ jobs:
               --field content="$ENCODED"
           fi
 
+  # latest.json goes to the draft with the other assets: the desktop app reads it from
+  # releases/latest, so it must be there when the release is published.
   publish-updater:
     needs: [release, release-assets, desktop-build]
     if: needs.release.outputs.released == 'true' && needs.release.outputs.prerelease == 'false'
