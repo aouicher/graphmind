@@ -5,6 +5,14 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ## [Unreleased]
 
+### Added
+
+- **`memory.embed` in `~/.graphmind/config.json` keeps memory text on your machine.** With an embedding provider configured, memory text goes to it when an entry is saved or edited (`gm_memory_add`, `gm_memory_update`, `gm_session_analyze`, `graphmind memory update`), and so do `gm_memory_search` queries. Set `"memory": {"embed": false}` to stop that: `gm_memory_search` then matches keywords only, as `graphmind memory search` and the hooks always do. Code embeddings are unaffected. The default (`true`) changes nothing.
+
+### Upgrading
+
+Nothing to do. Turning it off doesn't delete the memory vectors already stored in `~/.graphmind/memory/memory_embeddings.db`; delete that file to remove them (it only holds memory vectors).
+
 ## [0.3.26] - 2026-12-07
 
 ### Fixed

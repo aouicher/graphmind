@@ -210,3 +210,75 @@ fn memory_update_tags_and_priority_flags() {
     env.run_ok(&["memory", "update", &id, "--no-priority"]);
     assert_eq!(global_entry(&env, content)["priority"], serde_json::json!(false));
 }
+
+/// A mock OpenAI-compatible embedding server that counts the texts it is sent.
+fn counting_embedding_server() -> (std::sync::Arc<std::sync::atomic::AtomicUsize>, String) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let texts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = texts.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut len = 0usize;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut body = vec![0; len];
+            reader.read_exact(&mut body).ok();
+            let req: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+            let n = match &req["input"] {
+                serde_json::Value::Array(a) => a.len(),
+                serde_json::Value::String(_) => 1,
+                _ => 0,
+            };
+            seen.fetch_add(n, std::sync::atomic::Ordering::SeqCst);
+            let data: Vec<_> = (0..n).map(|i| serde_json::json!({"index": i, "embedding": [1.0, 0.5]})).collect();
+            let payload = serde_json::json!({ "data": data }).to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                payload.len()
+            );
+            stream.write_all(resp.as_bytes()).ok();
+        }
+    });
+    (texts, url)
+}
+
+/// With `memory.embed: false`, `memory update` sends the new text to no provider; with it on,
+/// the same edit is embedded (so the switch, not the setup, is what keeps it local).
+#[test]
+fn memory_update_sends_nothing_with_memory_embed_false() {
+    let env = CliTestEnv::new();
+    let (texts, url) = counting_embedding_server();
+    let write_config = |embed: bool| {
+        let path = env.home.path().join(".graphmind/config.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut config = serde_json::to_value(graphmind_config::config::GlobalConfig::default()).unwrap();
+        config["embedding"] = serde_json::json!({
+            "mode": "openai", "model": "mock-embed", "openai_base_url": url,
+            "api_keys": { "openai": "test-key" }, "request_timeout_secs": 5,
+        });
+        config["memory"] = serde_json::json!({ "embed": embed });
+        std::fs::write(&path, serde_json::to_string_pretty(&config).unwrap()).unwrap();
+    };
+    let content = "a fact that stays on this machine";
+    write_config(false);
+    env.run_ok(&["memory", "add", content, "--global"]);
+    let id = global_entry(&env, content)["id"].as_str().unwrap().to_string();
+
+    env.run_ok(&["memory", "update", &id, "--content", "an edit that stays on this machine"]);
+    assert_eq!(texts.load(std::sync::atomic::Ordering::SeqCst), 0, "memory.embed false: nothing sent");
+
+    write_config(true);
+    env.run_ok(&["memory", "update", &id, "--content", "an edit that is embedded"]);
+    assert_eq!(texts.load(std::sync::atomic::Ordering::SeqCst), 1, "memory.embed true: the edit is embedded");
+}
