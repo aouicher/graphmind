@@ -439,7 +439,7 @@ pub fn show(id: &str, slug: Option<&str>) {
 /// Re-embed an edited entry when an embedding engine is configured, so semantic search ranks it by
 /// its new text (best-effort, like the MCP tools).
 fn reindex(id: &str, text: &str) {
-    if let Some(engine) = graphmind_embeddings::factory::engine_from_config(&graphmind_config::load_config().embedding) {
+    if let Some(engine) = graphmind_embeddings::factory::memory_engine_from_config(&graphmind_config::load_config()) {
         graphmind_embeddings::search::reindex_memory(&paths::memory_embedding_db_path(), engine.as_ref(), id, text);
     }
 }

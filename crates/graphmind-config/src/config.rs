@@ -242,12 +242,23 @@ pub struct MemoryConfig {
     /// searches (`memory search`, `gm_memory_search`). Default 3; 0 turns auto-promotion off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_promote_min_recalls: Option<u32>,
+    /// Send memory text to the embedding provider (on add and update) and memory search
+    /// queries too, for `gm_memory_search`'s semantic half. Default true; `false` keeps memory
+    /// text on the machine, and memory search is then keyword-only. Code embeddings are
+    /// unaffected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embed: Option<bool>,
 }
 
 impl MemoryConfig {
     /// Recall count that triggers auto-promotion, or `None` when it is off.
     pub fn auto_promote_threshold(&self) -> Option<std::num::NonZeroU32> {
         std::num::NonZeroU32::new(self.auto_promote_min_recalls.unwrap_or(3))
+    }
+
+    /// Whether memory text and memory search queries may go to the embedding provider.
+    pub fn embeds(&self) -> bool {
+        self.embed.unwrap_or(true)
     }
 }
 
@@ -989,5 +1000,23 @@ mod link_worktrees_tests {
         let json = r#"{"path":"/r","slug":"r","registered":"2026-11-05T00:00:00Z",
             "last_build":null,"auto_watch":false,"languages":[],"exclude":[]}"#;
         assert!(serde_json::from_str::<ProjectConfig>(json).unwrap().link_worktrees);
+    }
+}
+
+#[cfg(test)]
+mod memory_embed_tests {
+    use super::MemoryConfig;
+
+    /// Memory embedding stays on unless `memory.embed` is false, and an unset value isn't
+    /// written back, so configs from older builds keep their shape.
+    #[test]
+    fn memory_embed_defaults_on_and_parses_false() {
+        let unset: MemoryConfig = serde_json::from_str("{}").unwrap();
+        assert!(unset.embeds());
+        assert_eq!(serde_json::to_string(&unset).unwrap(), "{}");
+        let off: MemoryConfig = serde_json::from_str(r#"{"embed": false}"#).unwrap();
+        assert!(!off.embeds());
+        let on: MemoryConfig = serde_json::from_str(r#"{"embed": true}"#).unwrap();
+        assert!(on.embeds());
     }
 }

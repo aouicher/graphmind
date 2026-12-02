@@ -1,5 +1,5 @@
 use crate::engine::{EmbedError, EmbeddingEngine, NoopEngine};
-use graphmind_config::config::{EmbeddingConfig, EmbeddingMode};
+use graphmind_config::config::{EmbeddingConfig, EmbeddingMode, GlobalConfig};
 
 pub fn create_engine(config: &EmbeddingConfig) -> Result<Box<dyn EmbeddingEngine>, EmbedError> {
     let engine = create_base_engine(config)?;
@@ -12,6 +12,16 @@ pub fn create_engine(config: &EmbeddingConfig) -> Result<Box<dyn EmbeddingEngine
 /// The engine `config` describes, or `None` when embeddings are disabled or the engine can't be
 /// built (a missing API key, say). For callers where semantic search is optional and FTS is the
 /// fallback: the MCP tools and the CLI's memory re-indexing.
+/// The engine for memory text and memory search queries: `engine_from_config`, or `None` when
+/// `memory.embed` is false, so no memory text leaves the machine. Every memory embedding goes
+/// through here.
+pub fn memory_engine_from_config(config: &GlobalConfig) -> Option<Box<dyn EmbeddingEngine>> {
+    if !config.memory.embeds() {
+        return None;
+    }
+    engine_from_config(&config.embedding)
+}
+
 pub fn engine_from_config(config: &EmbeddingConfig) -> Option<Box<dyn EmbeddingEngine>> {
     if config.mode == EmbeddingMode::Disabled {
         return None;
