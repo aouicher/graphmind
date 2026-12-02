@@ -177,6 +177,7 @@ jobs:
             --test cli_git_hooks_e2e \
             --test cli_incremental_edges_e2e \
             --test cli_embedding_resilience_e2e \
+            --test cli_memory_embeddings_e2e \
             --test cli_search_e2e \
             --test cli_config_safety_e2e \
             --test cli_exclude_patterns_e2e \
