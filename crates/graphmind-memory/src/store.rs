@@ -391,6 +391,27 @@ impl MemoryStore {
         entries
     }
 
+    /// Every entry in every memory file (global and all projects), and whether all of them were
+    /// read: `false` when a file couldn't be read or has a line this version can't parse. A caller
+    /// that deletes what no entry refers to must stop on `false`, since the unread entries may.
+    pub fn all_entries(&self) -> (Vec<MemoryEntry>, bool) {
+        let mut entries = Vec::new();
+        let mut complete = true;
+        for path in self.all_files().iter().filter(|p| p.exists()) {
+            let Ok(raw) = fs::read_to_string(path) else {
+                complete = false;
+                continue;
+            };
+            for line in raw.lines().filter(|l| !l.trim().is_empty()) {
+                match serde_json::from_str::<MemoryEntry>(line) {
+                    Ok(entry) => entries.push(entry),
+                    Err(_) => complete = false,
+                }
+            }
+        }
+        (entries, complete)
+    }
+
     /// The memory files `project` reads: the global file, then the project's (none for a
     /// name `project_path` refuses).
     pub(crate) fn files(&self, project: Option<&str>) -> Vec<PathBuf> {
