@@ -5,6 +5,14 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ## [Unreleased]
 
+### Fixed
+
+- **Checkouts in temporary folders are never registered, built or embedded.** A scratch `git worktree add /tmp/...` of a registered repo runs the repo's post-checkout hook, which runs `graphmind build` there: with worktree linking on, the scratch checkout was registered, built and, with embeddings configured, sent to the embedding provider. Now a checkout under `/tmp`, `/private/tmp` or `$TMPDIR` (symlinks resolved; macOS `/var/folders/.../T`) is never auto-linked, and `build`, `build --all`, `build --changed`, `build --watch` and `embed --run` skip a project there with a "Skipped" line (`build --all` doesn't count it as a failure). Checkouts elsewhere, including `.claude/worktrees/*`, build as before.
+
+### Upgrading
+
+Nothing to do. Projects already registered under a temporary folder stay registered but are no longer built; `graphmind unregister <slug>` removes them.
+
 ## [0.3.26] - 2026-12-07
 
 ### Fixed

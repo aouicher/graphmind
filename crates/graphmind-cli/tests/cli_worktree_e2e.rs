@@ -591,3 +591,45 @@ fn link_worktrees_run_in_an_unregistered_worktree_picks_the_repo_root_over_a_sub
     // Running it inside the worktree did not register that worktree.
     which_fails_in(&env, &wt2);
 }
+
+/// Runs graphmind in `dir` as an installed binary would: without the test override that lets
+/// graphmind's own tests build in temp folders (`.cargo/config.toml`).
+fn run_without_temp_override(env: &CliTestEnv, dir: &Path, args: &[&str]) -> std::process::Output {
+    common::graphmind_command(&env.binary, env.home.path(), args)
+        .current_dir(dir)
+        .env_remove("GRAPHMIND_ALLOW_TEMP_CHECKOUTS")
+        .output()
+        .expect("failed to run graphmind")
+}
+
+/// A checkout in a temporary folder (this test's HOME is one) is never auto-registered as a
+/// worktree, and a project there is never built: `build`, `build --all` and `build --changed`
+/// skip it (and so never embed it), so nothing from it reaches a provider.
+#[test]
+fn temp_folder_checkouts_are_never_linked_or_built() {
+    let env = CliTestEnv::new();
+    let (repo, wt2) = init_repo_with_worktree(&env);
+    env.run_ok_in(&repo, &["register", ".", "--slug", "main-wt"]);
+    let graph = env.home.path().join(".graphmind/graphs/main-wt/graph.db");
+    let stdout = |o: &std::process::Output| String::from_utf8_lossy(&o.stdout).to_string();
+
+    // The worktree a hook's `graphmind build` runs in: not registered, nothing built.
+    let out = run_without_temp_override(&env, &wt2, &["build"]);
+    assert!(!out.status.success(), "no project resolves for a temp worktree: {}", stdout(&out));
+    assert!(project_at(&env, &wt2).is_none(), "a temp worktree is never auto-registered");
+    let out = run_without_temp_override(&env, &wt2, &["status"]);
+    assert!(project_at(&env, &wt2).is_none(), "nor by any other command: {}", stdout(&out));
+
+    // A project registered there by hand is skipped by every build path.
+    for args in [&["build"][..], &["build", "--all"], &["build", "--changed", "HEAD", "HEAD~0"]] {
+        let out = run_without_temp_override(&env, &repo, args);
+        assert!(out.status.success(), "{args:?} exits 0: {}{}", stdout(&out), String::from_utf8_lossy(&out.stderr));
+        assert!(!graph.exists(), "{args:?} must not build the temp project");
+    }
+    let out = run_without_temp_override(&env, &repo, &["build"]);
+    assert!(stdout(&out).contains("Skipped main-wt"), "says why: {}", stdout(&out));
+
+    // Control: with the override (graphmind's own tests), the same project builds.
+    env.run_ok_in(&repo, &["build"]);
+    assert!(graph.exists(), "the override lets tests build in temp folders");
+}

@@ -585,6 +585,11 @@ impl Registry {
             return None;
         }
         let root = git_identity::work_tree(dir)?.root;
+        // A scratch checkout in a temporary folder is never registered: nothing from it is
+        // built or sent to an embedding provider.
+        if crate::paths::is_temp_checkout(&root) {
+            return None;
+        }
         let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
 
         let (linked, pruned) = mutate_config(|config| {
