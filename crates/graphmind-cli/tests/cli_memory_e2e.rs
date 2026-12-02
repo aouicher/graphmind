@@ -210,3 +210,16 @@ fn memory_update_tags_and_priority_flags() {
     env.run_ok(&["memory", "update", &id, "--no-priority"]);
     assert_eq!(global_entry(&env, content)["priority"], serde_json::json!(false));
 }
+
+/// `memory add` with empty or whitespace-only content fails and saves nothing.
+#[test]
+fn memory_add_refuses_empty_content() {
+    let env = CliTestEnv::new();
+    for blank in ["", "   ", "\n\t"] {
+        let out = env.run(&["memory", "add", blank, "--global", "--tags", "t"]);
+        assert!(!out.status.success(), "blank content {blank:?} must fail");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("nothing to save"), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+    let raw = std::fs::read_to_string(env.home.path().join(".graphmind/memory/global.jsonl")).unwrap_or_default();
+    assert!(raw.trim().is_empty(), "nothing saved: {raw}");
+}

@@ -900,6 +900,19 @@ fn gm_memory_update_rejects_empty_patch() {
     assert!(ctx.text(&resp).contains("nothing to change"), "{}", ctx.text(&resp));
 }
 
+/// gm_memory_add refuses empty or whitespace-only content and saves nothing.
+#[test]
+fn gm_memory_add_refuses_empty_content() {
+    let ctx = setup();
+    let before = memory_list(&ctx);
+    for blank in ["", "  \n "] {
+        let resp = ctx.dispatch("gm_memory_add", json!({ "content": blank, "type": "context", "tags": ["t"] }));
+        assert!(ctx.is_error(&resp), "blank content {blank:?} must fail: {}", ctx.text(&resp));
+        assert!(ctx.text(&resp).contains("nothing to save"), "{}", ctx.text(&resp));
+    }
+    assert_eq!(memory_list(&ctx), before, "nothing was saved");
+}
+
 #[test]
 fn gm_memory_update_unknown_id_is_an_error() {
     let ctx = setup();

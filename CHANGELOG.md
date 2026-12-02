@@ -5,6 +5,10 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ## [Unreleased]
 
+### Fixed
+
+- **`graphmind memory add` and `gm_memory_add` refuse empty or whitespace-only content.** A blank fact (a quoting slip, an empty variable) used to be saved as an entry with no text, which recall injects as an empty fact, matched on its tags. Now the add fails and nothing is written. `gm_session_analyze` already skipped blank facts.
+
 ## [0.3.22] - 2026-12-04
 
 ### Fixed
