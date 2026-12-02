@@ -108,6 +108,8 @@ pub enum MemoryError {
     TooShort,
     /// The update has no fields to change.
     NothingToChange,
+    /// A new entry's content is empty or whitespace only: there is no fact to save.
+    EmptyNewEntry,
     /// The memory file couldn't be read or written; it is unchanged.
     NotWritten,
     /// The project name can't be a memory file name (see `MemoryStore::project_path`).
@@ -121,6 +123,7 @@ impl std::fmt::Display for MemoryError {
             MemoryError::Ambiguous(n) => write!(f, "{n} memory entries start with that id; use more characters"),
             MemoryError::TooShort => write!(f, "use at least {MIN_ID_PREFIX} characters of the id (as listings print it)"),
             MemoryError::NothingToChange => write!(f, "nothing to change"),
+            MemoryError::EmptyNewEntry => write!(f, "nothing to save: the content is empty; nothing was written"),
             MemoryError::NotWritten => write!(f, "the memory file could not be updated; it is unchanged"),
             MemoryError::InvalidProject => write!(f, "invalid project name for a memory file"),
         }
@@ -306,9 +309,13 @@ impl MemoryStore {
         }
     }
 
-    /// Appends a new entry to the global file, or to its project's file. Fails only for a
-    /// project name `project_path` refuses; nothing is written then.
+    /// Appends a new entry to the global file, or to its project's file. Fails for empty or
+    /// whitespace-only content and for a project name `project_path` refuses; nothing is
+    /// written then.
     pub fn add(&self, content: &str, options: AddOptions) -> Result<MemoryEntry, MemoryError> {
+        if content.trim().is_empty() {
+            return Err(MemoryError::EmptyNewEntry);
+        }
         let file_path = match options.project.as_deref() {
             Some(proj) if !options.global => self.project_path(proj)?,
             _ => self.global_path(),
