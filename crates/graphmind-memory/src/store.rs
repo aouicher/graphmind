@@ -108,6 +108,9 @@ pub enum MemoryError {
     TooShort,
     /// The update has no fields to change.
     NothingToChange,
+    /// The update's new content is empty or whitespace only: saved, it would leave the entry's
+    /// id and tags with no text, which recall still injects as an empty fact.
+    EmptyContent,
     /// The memory file couldn't be read or written; it is unchanged.
     NotWritten,
     /// The project name can't be a memory file name (see `MemoryStore::project_path`).
@@ -121,6 +124,7 @@ impl std::fmt::Display for MemoryError {
             MemoryError::Ambiguous(n) => write!(f, "{n} memory entries start with that id; use more characters"),
             MemoryError::TooShort => write!(f, "use at least {MIN_ID_PREFIX} characters of the id (as listings print it)"),
             MemoryError::NothingToChange => write!(f, "nothing to change"),
+            MemoryError::EmptyContent => write!(f, "the new content is empty; the entry is unchanged (to remove it, delete it)"),
             MemoryError::NotWritten => write!(f, "the memory file could not be updated; it is unchanged"),
             MemoryError::InvalidProject => write!(f, "invalid project name for a memory file"),
         }
@@ -458,6 +462,9 @@ impl MemoryStore {
     pub fn update(&self, id: &str, project: Option<&str>, edit: MemoryUpdate) -> Result<MemoryEntry, MemoryError> {
         if edit.is_empty() {
             return Err(MemoryError::NothingToChange);
+        }
+        if edit.content.as_deref().is_some_and(|c| c.trim().is_empty()) {
+            return Err(MemoryError::EmptyContent);
         }
         let (path, full_id) = self.find(id, project)?;
         let now = chrono::Utc::now();
