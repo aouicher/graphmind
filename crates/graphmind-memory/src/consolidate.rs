@@ -25,6 +25,9 @@ pub struct Report {
     /// upgrading, and again whenever a process still running that version rewrote a file and
     /// dropped the flag.
     pub legacy_marked: usize,
+    /// Ids of the entries removed (expired, `[commit]` noise, duplicates), from files that were
+    /// written, so callers can drop their vectors. On a dry run, the ids that would be removed.
+    pub removed: Vec<String>,
 }
 
 /// Consolidates the global file and `project`'s file, or every memory file when `project` is
@@ -52,6 +55,7 @@ pub fn consolidate(store: &MemoryStore, project: Option<&str>, policy: &Policy) 
         report.commits += file.commits;
         report.duplicates += file.duplicates;
         report.promoted += file.promoted;
+        report.removed.extend(file.removed);
     }
     report
 }
@@ -64,6 +68,7 @@ fn consolidate_entries(
     promote_after: Option<NonZeroU32>,
 ) -> Report {
     let before = entries.len();
+    let ids_before: Vec<String> = entries.iter().map(|e| e.id.clone()).collect();
 
     // Step A — purge expired entries
     entries.retain(|e| {
@@ -97,12 +102,16 @@ fn consolidate_entries(
         }
     }
 
+    let kept: HashSet<&str> = entries.iter().map(|e| e.id.as_str()).collect();
+    let removed = ids_before.into_iter().filter(|id| !kept.contains(id.as_str())).collect();
+
     Report {
         expired: before - after_a,
         commits: after_a - after_b,
         duplicates: dedup_ids.len(),
         promoted,
         legacy_marked: 0,
+        removed,
     }
 }
 

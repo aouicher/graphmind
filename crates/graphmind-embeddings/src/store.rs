@@ -124,6 +124,32 @@ impl EmbeddingStore {
         self.conn.execute("DELETE FROM embeddings WHERE symbol_name = ?1", params![symbol_name])
     }
 
+    /// Delete every row of each name in `symbol_names`, in one transaction. Returns the rows deleted.
+    pub fn delete_symbols(&self, symbol_names: &[String]) -> rusqlite::Result<usize> {
+        let tx = self.conn.unchecked_transaction()?;
+        let mut n = 0;
+        for name in symbol_names {
+            n += tx.execute("DELETE FROM embeddings WHERE symbol_name = ?1", params![name])?;
+        }
+        tx.commit()?;
+        Ok(n)
+    }
+
+    /// Pages SQLite keeps free for reuse. Deleted rows stay readable in them until a `compact`.
+    pub fn free_pages(&self) -> rusqlite::Result<i64> {
+        self.conn.query_row("PRAGMA freelist_count", [], |r| r.get(0))
+    }
+
+    /// Rewrite the file without its free pages (`VACUUM`) and empty the WAL, so text from deleted
+    /// rows can't be read back from the file. Returns the free pages left (0 unless another
+    /// connection wrote in between).
+    pub fn compact(&self) -> rusqlite::Result<i64> {
+        self.conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        self.conn.execute_batch("VACUUM")?;
+        self.conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        self.free_pages()
+    }
+
     pub fn delete_by_file(&self, file: &str) -> rusqlite::Result<usize> {
         self.conn.execute("DELETE FROM embeddings WHERE file = ?1", params![file])
     }
