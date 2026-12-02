@@ -5,6 +5,10 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ## [Unreleased]
 
+### Fixed
+
+- **`graphmind memory update` and `gm_memory_update` refuse empty or whitespace-only content.** A blank `--content` (a quoting slip, an empty variable) used to keep the entry's id and tags and drop its text without an error, and recall kept injecting it as an empty fact. Now the update fails and the entry stays as it was, tags included. To remove an entry, delete it.
+
 ## [0.3.26] - 2026-12-07
 
 ### Fixed

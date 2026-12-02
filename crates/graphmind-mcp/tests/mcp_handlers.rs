@@ -900,6 +900,20 @@ fn gm_memory_update_rejects_empty_patch() {
     assert!(ctx.text(&resp).contains("nothing to change"), "{}", ctx.text(&resp));
 }
 
+/// gm_memory_update refuses empty or whitespace-only content, and the entry keeps its text.
+#[test]
+fn gm_memory_update_refuses_empty_content() {
+    let ctx = setup();
+    let id = add_memory(&ctx, "an entry whose text must survive");
+    for blank in ["", "  \n "] {
+        let resp = ctx.dispatch("gm_memory_update", json!({ "id": id, "content": blank }));
+        assert!(ctx.is_error(&resp), "blank content {blank:?} must fail: {}", ctx.text(&resp));
+        assert!(ctx.text(&resp).contains("the new content is empty"), "{}", ctx.text(&resp));
+    }
+    let list = memory_list(&ctx);
+    assert!(list.contains(&format!("an entry whose text must survive (id: {id})")), "text kept: {list}");
+}
+
 #[test]
 fn gm_memory_update_unknown_id_is_an_error() {
     let ctx = setup();
