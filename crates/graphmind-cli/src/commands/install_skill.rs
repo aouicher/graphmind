@@ -8,10 +8,11 @@ use std::fs;
 const SKILL_CONTENT: &str = r#"---
 name: gm
 description: >
-  Code intelligence via graphmind. Use /gm <query> for ALL code exploration:
+  Code intelligence via the graphmind CLI, for a /gm <query> the user types:
   find symbols, trace callers, view dependencies, file outlines, impact analysis.
-  Replaces grep/find/Explore agents in any graphmind-registered project, and
-  answers questions about a registered project from outside it (with --slug).
+  When the graphmind MCP tools (gm_search, gm_fn, gm_outline...) are available,
+  call them directly instead of this skill. Also answers questions about a
+  registered project from outside it (with --slug).
 allowed-tools: Bash, Read
 ---
 

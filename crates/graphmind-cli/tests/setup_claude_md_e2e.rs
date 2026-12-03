@@ -155,9 +155,14 @@ Outside a registered project: always use `--global`.
 
 Be selective — only facts useful in a future session. Skip task details and temporary state."#;
 
-/// That block as setup wrote it (fingerprint `a3525aa0ac26eaef`) and without its fingerprint.
-fn previous_stock_blocks() -> [String; 2] {
+/// The 0.3.15 block as setup wrote it (fingerprint `a15c7a118b6aeb98`), frozen in a fixture.
+const BLOCK_0_3_15: &str = include_str!("../src/commands/setup/fixtures/gm_block_0.3.15.md");
+
+/// That block as setup wrote it (fingerprint `a3525aa0ac26eaef`), without its fingerprint, and the
+/// 0.3.15 block with its fingerprint.
+fn previous_stock_blocks() -> [String; 3] {
     [
+        format!("<!-- GM:START -->\n<!-- GM:HASH:a15c7a118b6aeb98 -->\n<!-- GM:VERSION:0.3.15 -->\n\n{BLOCK_0_3_15}\n\n<!-- GM:END -->"),
         format!("<!-- GM:START -->\n<!-- GM:HASH:a3525aa0ac26eaef -->\n<!-- GM:VERSION:0.3.2 -->\n\n{STOCK_BLOCK_GM_SKILL}\n\n<!-- GM:END -->"),
         format!("<!-- GM:START -->\n<!-- GM:VERSION:0.3.2 -->\n\n{STOCK_BLOCK_GM_SKILL}\n\n<!-- GM:END -->"),
     ]
@@ -173,7 +178,7 @@ fn setup_updates_the_previous_stock_block() {
             fs::write(&claude_md, format!("# Mine\n\n{previous}\n\nmore\n")).unwrap();
             assert_eq!(install_claude_md_block(), Outcome::Written, "{previous}");
             let content = fs::read_to_string(&claude_md).unwrap();
-            assert!(content.contains("use `/gm` for questions about a registered project"), "{content}");
+            assert!(content.contains("use `gm_list_projects` and pass `project=<slug>`"), "{content}");
             assert!(!content.contains("always use `--global`"), "{content}");
             assert!(!content.contains("a3525aa0ac26eaef"), "{content}");
             assert_eq!(content.matches("<!-- GM:START -->").count(), 1);

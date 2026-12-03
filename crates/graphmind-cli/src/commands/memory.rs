@@ -305,8 +305,8 @@ pub fn clean(slug: Option<&str>) {
 }
 
 /// `graphmind memory consolidate` — expire, purge noise, dedup, auto-promote.
-/// LLM extraction is left to the agent (`gm_session_analyze`, which the prompt hook suggests
-/// every 10 prompts) — no external API needed.
+/// LLM extraction is left to the agent (`gm_session_analyze`, called when several durable facts
+/// emerged in a session) — no external API needed.
 pub fn consolidate(slug: Option<&str>, dry_run: bool) {
     let report = run_consolidate(slug, dry_run);
     println!("{} Consolidate complete:", "OK".green().bold());
