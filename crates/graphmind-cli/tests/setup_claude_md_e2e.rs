@@ -173,7 +173,7 @@ fn setup_updates_the_previous_stock_block() {
             fs::write(&claude_md, format!("# Mine\n\n{previous}\n\nmore\n")).unwrap();
             assert_eq!(install_claude_md_block(), Outcome::Written, "{previous}");
             let content = fs::read_to_string(&claude_md).unwrap();
-            assert!(content.contains("use `/gm` for questions about a registered project"), "{content}");
+            assert!(content.contains("use `gm_list_projects` and pass `project=<slug>`"), "{content}");
             assert!(!content.contains("always use `--global`"), "{content}");
             assert!(!content.contains("a3525aa0ac26eaef"), "{content}");
             assert_eq!(content.matches("<!-- GM:START -->").count(), 1);

@@ -10,9 +10,13 @@ use std::path::PathBuf;
 // update/announcement checks (`Background` in main.rs). Every script uses `graphmind which`
 // (config only) to decide whether the cwd is a registered project.
 const PRE_TOOL_HOOK: &str = r#"#!/usr/bin/env bash
-# graphmind PreToolUse hook — lightweight safety net
-# Reminds Claude once per session to use graphmind instead of grep/find/Explore agents.
-# Does NOT rewrite commands — just nudges via additionalContext.
+# graphmind PreToolUse hook — route code exploration to graphmind
+# - A grep/rg/ugrep/ag/Grep search for a code symbol is DENIED, every time, with the graphmind
+#   tool to use instead. String literals, config, logs and non-code files are left alone.
+#   Escape hatch: a command containing `graphmind-tried` runs (when graphmind couldn't answer).
+#   `echo nudge > ~/.graphmind/search-hook-mode` turns the denial into a reminder.
+# - Other searches (find, Glob, Explore agents): a reminder, once per session.
+# - Read of a large source file without offset/limit: a reminder, once per file (max 5/session).
 
 export PATH="$HOME/.graphmind/bin:$HOME/.local/bin:/usr/local/bin:$PATH"
 
@@ -20,60 +24,115 @@ if ! command -v jq &>/dev/null; then exit 0; fi
 
 INPUT=$(cat)
 TOOL_NAME=$(echo "$INPUT" | jq -r '.tool_name // .toolName // empty')
+SEG='(^|&&|\|\||;)[[:space:]]*(rtk[[:space:]]+)?'
+SRC_EXT='\.(rb|rake|py|ts|tsx|js|jsx|mjs|cjs|go|rs|java|kt|kts|swift|php|cs|scala|ex|exs|c|cc|cpp|h|hpp|vue|svelte|dart|lua|sol)$'
 
-should_nudge() {
-  case "$TOOL_NAME" in
-    # Grep and Glob exist only on some installs (Claude Code's native builds search through Bash).
-    Grep|Glob) return 0 ;;
-    Bash)
-      CMD=$(echo "$INPUT" | jq -r '.tool_input.command // empty')
-      # Only nudge for search-like commands, not graphmind itself. A search starts a command: at
-      # the start, or after `&&`, `||` or `;` (e.g. `cd src && rg …`). One after a pipe filters
-      # output and isn't a code search. ugrep and bfs are what native builds search with.
-      SEG='(^|&&|\|\||;)[[:space:]]*(rtk[[:space:]]+)?'
-      echo "$CMD" | grep -qE "${SEG}graphmind\b" && return 1
-      echo "$CMD" | grep -qE "${SEG}(grep|egrep|rg|ag|ugrep|find|fd|bfs)\b" && return 0
-      ;;
-    Agent)
-      SUBAGENT=$(echo "$INPUT" | jq -r '.tool_input.subagent_type // empty')
-      [ "$SUBAGENT" = "Explore" ] && return 0
-      PROMPT=$(echo "$INPUT" | jq -r '.tool_input.prompt // empty')
-      echo "$PROMPT" | grep -qiE 'search|find|explore|locate|where is|which file' && return 0
-      ;;
-  esac
-  return 1
-}
+KIND=""      # symbol | search | read
+PATTERN=""
+case "$TOOL_NAME" in
+  Grep)
+    PATTERN=$(echo "$INPUT" | jq -r '.tool_input.pattern // empty')
+    TARGET=$(echo "$INPUT" | jq -r '(.tool_input.path // "") + " " + (.tool_input.glob // "") + " " + (.tool_input.type // "")')
+    KIND=search
+    ;;
+  Glob) KIND=search ;;
+  Bash)
+    CMD=$(echo "$INPUT" | jq -r '.tool_input.command // empty')
+    echo "$CMD" | grep -qE "${SEG}graphmind\b" && exit 0
+    echo "$CMD" | grep -qE "${SEG}(grep|egrep|rg|ag|ugrep|find|fd|bfs)\b" || exit 0
+    KIND=search
+    # The search segment: from the search command to the next pipe or command separator.
+    PATTERN=$(echo "$CMD" | grep -oE "${SEG}(grep|egrep|rg|ag|ugrep)\b[^|;&]*" | head -1)
+    TARGET="$PATTERN"
+    ;;
+  Agent)
+    SUBAGENT=$(echo "$INPUT" | jq -r '.tool_input.subagent_type // empty')
+    PROMPT=$(echo "$INPUT" | jq -r '.tool_input.prompt // empty')
+    if [ "$SUBAGENT" = "Explore" ] || echo "$PROMPT" | grep -qiE 'search|find|explore|locate|where is|which file'; then
+      KIND=search
+    fi
+    ;;
+  Read)
+    FILE=$(echo "$INPUT" | jq -r '.tool_input.file_path // empty')
+    HAS_RANGE=$(echo "$INPUT" | jq -r '(.tool_input.offset // .tool_input.limit // empty) | tostring')
+    [ -n "$HAS_RANGE" ] && exit 0
+    echo "$FILE" | grep -qiE "$SRC_EXT" || exit 0
+    [ -f "$FILE" ] || exit 0
+    LINES=$(wc -l < "$FILE" 2>/dev/null | tr -d ' ')
+    [ "${LINES:-0}" -ge "${GRAPHMIND_READ_NUDGE_LINES:-300}" ] || exit 0
+    KIND=read
+    ;;
+esac
+[ -z "$KIND" ] && exit 0
 
-# Decide from the input first: most tool calls never need the graphmind binary.
-if ! should_nudge; then exit 0; fi
-
-# Skip for exhaustive searches — grep is legitimately better
+# Exhaustive or counting searches: grep is the right tool.
 CMD_CHECK=$(echo "$INPUT" | jq -r '(.tool_input.command // "") + " " + (.tool_input.description // "")')
-if echo "$CMD_CHECK" | grep -qiE 'all (usages|occurrences|references|instances)|find all|list all|exhaustive'; then
-  exit 0
-fi
-if echo "$CMD_CHECK" | grep -qE '\s-[a-zA-Z]*c|\|\s*wc\s|\|\s*sort\s|\|\s*uniq\s'; then
-  exit 0
+if [ "$KIND" = search ]; then
+  echo "$CMD_CHECK" | grep -qiE 'all (usages|occurrences|references|instances)|find all|list all|exhaustive|graphmind-tried' && exit 0
+  echo "$CMD_CHECK" | grep -qE '[[:space:]]-[a-zA-Z]*c\b|--count|\|[[:space:]]*(wc|sort|uniq)\b' && exit 0
 fi
 
-# Once per session: repeating the same reminder on every search only costs context.
-SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // empty' | tr -cd 'A-Za-z0-9_-')
-STATE_DIR="$HOME/.graphmind/hook-state/${SESSION_ID:-default}"
-[ -f "$STATE_DIR/nudged" ] && exit 0
+# Symbol search? A pattern naming a code symbol (camelCase, PascalCase with an inner capital,
+# snake_case, Mod::Name, Class#method, Foo.bar, or a `def|class|fn|function… name` declaration),
+# not aimed at logs, config or docs. ALL_CAPS words are left to grep: they are often env vars.
+if [ "$KIND" = search ] && [ -n "$PATTERN" ]; then
+  NONCODE='\.(log|ya?ml|json|env|md|mdx|txt|csv|lock|toml|ini|conf|cfg|xml|html|sql|sh)\b|(^|[[:space:]/])(logs?|tmp|var|node_modules|vendor|dist|build|coverage)(/|[[:space:]]|$)|--include=?[^[:space:]]*\.(ya?ml|json|md|env|txt)|-g[[:space:]]*[^[:space:]]*\.(ya?ml|json|md|env|txt)|--type=?(yaml|json|md|markdown)'
+  if ! echo "$TARGET" | grep -qiE "$NONCODE"; then
+    DECL='(def|class|module|fn|func|function|struct|enum|trait|impl|interface|type)[[:space:]]+[A-Za-z_]'
+    if echo "$PATTERN" | grep -qE "$DECL"; then
+      KIND=symbol
+    else
+      set -f
+      for TOK in $PATTERN; do
+        case "$TOK" in -*|*/*|*\**) continue ;; esac
+        TOK=$(printf '%s' "$TOK" | sed 's/[^A-Za-z0-9_:#.]//g')
+        [ ${#TOK} -lt 4 ] && continue
+        echo "$TOK" | grep -qE '^[A-Z0-9_]+$' && continue
+        if echo "$TOK" | grep -qE '^[A-Za-z_][A-Za-z0-9_]*[a-z0-9][A-Z][A-Za-z0-9_]*$|^[A-Za-z][A-Za-z0-9]*(_[A-Za-z0-9]+)+$|::|[A-Za-z]#[a-z_]|^[A-Z][A-Za-z0-9]*\.[a-z_][A-Za-z0-9_]*$'; then
+          case "$TOK" in grep|egrep|rg|ag|ugrep|rtk) ;; *) KIND=symbol; break ;; esac
+        fi
+      done
+      set +f
+    fi
+  fi
+fi
 
 if ! command -v graphmind &>/dev/null; then exit 0; fi
 graphmind which &>/dev/null || exit 0
 
-mkdir -p "$STATE_DIR" && touch "$STATE_DIR/nudged"
+SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // empty' | tr -cd 'A-Za-z0-9_-')
+STATE_DIR="$HOME/.graphmind/hook-state/${SESSION_ID:-default}"
+mkdir -p "$STATE_DIR"
+MODE=$(cat "$HOME/.graphmind/search-hook-mode" 2>/dev/null | tr -d '[:space:]')
 
-MSG="⚡ This project is graphmind-indexed. Use /gm <query> for code exploration (symbols, callers, deps, outlines). Grep only for string literals/config values."
+TOOLS="gm_search (find by name or intent), gm_fn (source + callers + callees), gm_outline (file structure), gm_query, gm_who_calls_chain, gm_fn_impact (blast radius)"
 
-jq -n --arg msg "$MSG" '{
-  "hookSpecificOutput": {
-    "hookEventName": "PreToolUse",
-    "additionalContext": $msg
-  }
-}'
+context() {
+  jq -n --arg msg "$1" '{"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": $msg}}'
+}
+
+case "$KIND" in
+  symbol)
+    REASON="⚡ This project is graphmind-indexed: look up code symbols with the graphmind MCP tools, not grep. Use $TOOLS. Grep stays right for string literals, config values, env vars, logs and non-code files. If graphmind can't answer, re-run the command with \`# graphmind-tried\` appended."
+    if [ "$MODE" = nudge ]; then
+      context "$REASON"
+    else
+      jq -n --arg r "$REASON" '{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": $r}}'
+    fi
+    ;;
+  search)
+    [ -f "$STATE_DIR/nudged" ] && exit 0
+    touch "$STATE_DIR/nudged"
+    context "⚡ This project is graphmind-indexed. For code exploration use the graphmind MCP tools first: $TOOLS. Grep/find only for string literals, config values and non-code files. Sub-agents: tell them to use these tools too."
+    ;;
+  read)
+    SEEN="$STATE_DIR/read-nudged"
+    grep -qxF "$FILE" "$SEEN" 2>/dev/null && exit 0
+    [ -f "$SEEN" ] && [ "$(wc -l < "$SEEN" | tr -d ' ')" -ge 5 ] && exit 0
+    echo "$FILE" >> "$SEEN"
+    context "⚡ $LINES-line file in a graphmind-indexed project. If you are exploring rather than editing, gm_outline gives its structure and gm_fn the one symbol you need (source + callers + callees), for a fraction of the tokens."
+    ;;
+esac
 "#;
 
 const SESSION_START_HOOK: &str = r#"#!/usr/bin/env bash
@@ -135,7 +194,7 @@ PRIORITY_MEM=$(graphmind memory list --priority --limit 20 --max-chars 250 2>/de
 # Recent memories that are not already in the priority list
 RECENT_MEM=$(graphmind memory list --limit 10 --max-chars 200 2>/dev/null | grep -v "^>>" | grep -v "^$" | grep -v "★" | head -5)
 
-MSG="[graphmind] Project indexed and ready. Use MCP tools (gm_search, gm_fn, gm_deps, gm_map, gm_outline, gm_query) for code exploration.${NL}${NL}Project status:${NL}$STATUS${NL}${NL}Structure:${NL}$MAP"
+MSG="[graphmind] Project indexed. Code exploration goes through the graphmind MCP tools, before grep, Read of whole files or Explore agents:${NL}- gm_search: find a symbol by name or intent${NL}- gm_fn: one symbol's source + callers + callees; gm_outline: a file's structure${NL}- gm_fn_impact / gm_who_calls_chain: blast radius before changing a function; gm_diff_impact: impact of the current diff before a commit or PR${NL}Grep stays right for string literals, config values, env vars and logs. When you delegate code work to a sub-agent, tell it to use these tools.${NL}${NL}Project status:${NL}$STATUS${NL}${NL}Structure:${NL}$MAP"
 
 if [ -n "$PRIORITY_MEM" ]; then
   MSG="$MSG${NL}${NL}★ Priority context (always active):${NL}$PRIORITY_MEM"
@@ -145,7 +204,7 @@ if [ -n "$RECENT_MEM" ]; then
   MSG="$MSG${NL}${NL}Recent memories:${NL}$RECENT_MEM"
 fi
 
-MSG="$MSG${NL}${NL}Auto-memory is ON: save decisions/patterns/conventions via gm_memory_add. When the user changes or corrects a decision, update its fact (gm_memory_update) instead of adding a contradicting one. Use --priority only for the few facts every session needs: they are injected into every session, so each extra one crowds out the others. Recall via gm_memory_search."
+MSG="$MSG${NL}${NL}Memory: save a durable decision, convention or bug with gm_memory_add when one emerges (not task progress); when the user corrects a decision, update its fact (gm_memory_update). Priority only for the few facts every session needs. Recall via gm_memory_search."
 
 if [ ${#MSG} -gt $MAX_CHARS ]; then
   MSG="${MSG:0:$MAX_CHARS}${NL}[graphmind: cut to fit the hook output limit]"
@@ -214,23 +273,16 @@ STATE_DIR="$HOME/.graphmind/hook-state/${SESSION_ID:-default}"
 mkdir -p "$STATE_DIR"
 SHOWN="$STATE_DIR/priority-ids"
 
-# --- Memory checkpoint every 10 prompts ---
-# Inject a strong save reminder mid-session so long sessions don't lose knowledge.
-TURN_COUNT=$(( $(cat "$STATE_DIR/turns" 2>/dev/null || echo 0) + 1 ))
-echo "$TURN_COUNT" > "$STATE_DIR/turns"
-CHECKPOINT_MSG=""
-if [ $((TURN_COUNT % 10)) -eq 0 ]; then
-  CHECKPOINT_MSG="[graphmind checkpoint — prompt $TURN_COUNT] Review the last 10 prompts. Call gm_session_analyze with an array of facts (decisions, conventions, bugs, constraints) that emerged — it batch-saves and deduplicates in one call. Use priority=true only for the few facts every session needs."
-fi
-
 # --- Priority memories: SessionStart already showed them. Add only new ones (by id). ---
 PRIORITY_MEM=$(graphmind memory list --priority --limit 10 --max-chars 300 2>/dev/null | grep -v "^>>" | grep -v "^$" | drop_shown "$SHOWN")
 
 # --- Search terms: identifiers first (camelCase, snake_case, dotted), then other words ---
-STOPWORDS='^(comment|how|where|what|who|why|which|show|montre|explique|explain|trace|parcour|fonctionne|marche|does|is|me|moi|la|le|les|the|this|that|these|those|a|an|de|du|des|un|une|et|ou|en|au|pour|avec|sur|dans|qui|que|ce|ca|il|elle|nous|vous|ils|sont|est|ont|fait|faire|peut|doit|from|to|in|of|and|or|but|not|for|with|on|at|by|all|each|can|will|would|should|could|may|might|just|also|very|too|here|there|now|then|be|been|have|has|had|do|it|its|i|you|we|they|je|tu|ne|pas|plus|aussi|bien|tout|rien|encore|deja|toujours|jamais|trop|peu|maintenant|ici|oui|non|ok|go|fais|veux|peux|dois|bump|version|commit|push|test|build|run|check|fix|add|remove|update|change|make|create|delete|set|get|put|u|ur|pls|please|need|want|like|use|using|see|know|think|sure|yes|any|some|into|about|after|before|again|still|done|let|lets|did|was|were|are|am|our|your|my|their|them|him|her|his|she|he|one|two|other|more|most|much|many|out|up|down|off|over|only|same|than|if|else|so|because|thing|things|way|good|better|best|new|old)$'
+STOPWORDS='^(comment|how|where|what|who|why|which|show|montre|explique|explain|trace|parcour|fonctionne|marche|does|is|me|moi|la|le|les|the|this|that|these|those|a|an|de|du|des|un|une|et|ou|en|au|pour|avec|sur|dans|qui|que|ce|ca|il|elle|nous|vous|ils|sont|est|ont|fait|faire|peut|doit|from|to|in|of|and|or|but|not|for|with|on|at|by|all|each|can|will|would|should|could|may|might|just|also|very|too|here|there|now|then|be|been|have|has|had|do|it|its|i|you|we|they|je|tu|ne|pas|plus|aussi|bien|tout|rien|encore|deja|toujours|jamais|trop|peu|maintenant|ici|oui|non|ok|go|fais|veux|peux|dois|bump|version|commit|push|test|build|run|check|fix|add|remove|update|change|make|create|delete|set|get|put|u|ur|pls|please|need|want|like|use|using|see|know|think|sure|yes|any|some|into|about|after|before|again|still|done|let|lets|did|was|were|are|am|our|your|my|their|them|him|her|his|she|he|one|two|other|more|most|much|many|out|up|down|off|over|only|same|than|if|else|so|because|thing|things|way|good|better|best|new|old|mais|alors|quoi|donc|car|par|contre|bon|voila|cela|ceci|cet|cette|ces|son|sa|ses|mon|ma|mes|ton|ta|tes|leur|leurs|notre|votre|avais|avait|avoir|etre|ete|suis|es|sommes|etes|fais|faut|va|vais|vas|allons|aller|passe|tourne|regarde|regardes|dis|dit|donne|donnes|comme|quand|pourquoi|parce|puis|ensuite|si|sans|sous|chez|vers|entre|depuis|pendant|merci|stp|svp|truc|chose|choses|quel|quelle|quels|quelles|lequel|laquelle|apres|avant|tres)$'
 IDENTS=$(echo "$PROMPT" | grep -oE '[A-Za-z][A-Za-z0-9]*[a-z0-9][A-Z][A-Za-z0-9]*|[A-Za-z0-9]+(_[A-Za-z0-9]+)+|[A-Za-z][A-Za-z0-9]*(\.[A-Za-z][A-Za-z0-9]*)+' | tr '[:upper:]' '[:lower:]')
+# Elisions (l'app, d'un, qu'il, s'installe) go first, so "s'installe" doesn't become "sinstalle".
 WORDS=$(echo "$PROMPT" \
   | tr '[:upper:]' '[:lower:]' \
+  | sed -E "s/(^|[^a-z])(qu|[cdjlmnst])('|’)/\\1 /g" \
   | sed -E 's/[^a-z0-9_]+/ /g' \
   | tr ' ' '\n' \
   | grep -E '^[a-z_][a-z0-9_]{2,}$' \
@@ -289,7 +341,6 @@ add_block() {
   fi
 }
 
-[ -n "$CHECKPOINT_MSG" ] && MSG="$CHECKPOINT_MSG${NL}${NL}"
 add_block "[graphmind memory] Relevant:" "$MEMORY"
 add_block "[graphmind code] Relevant symbols:" "$CODE_RESULTS"
 add_block "[graphmind ★ new priority context]" "$PRIORITY_MEM"
@@ -321,8 +372,8 @@ struct Hook {
 /// The hooks this binary installs. Install, registration, uninstall, detection, the auto-setup
 /// fingerprint and the outdated check all loop over this list.
 const HOOKS: &[Hook] = &[
-    // PreToolUse: only the tools the script can nudge for.
-    Hook { file: "graphmind-search.sh", script: PRE_TOOL_HOOK, event: "PreToolUse", timeout: 10, matchers: &["Grep", "Glob", "Agent", "Bash"] },
+    // PreToolUse: only the tools the script routes (search denial or reminder, large-file Read reminder).
+    Hook { file: "graphmind-search.sh", script: PRE_TOOL_HOOK, event: "PreToolUse", timeout: 10, matchers: &["Grep", "Glob", "Agent", "Bash", "Read"] },
     Hook { file: "graphmind-session.sh", script: SESSION_START_HOOK, event: "SessionStart", timeout: 30, matchers: &["*"] },
     Hook { file: "graphmind-prompt.sh", script: USER_PROMPT_HOOK, event: "UserPromptSubmit", timeout: 30, matchers: &["*"] },
 ];
@@ -686,13 +737,24 @@ mod settings_tests {
 mod memory_advice_tests {
     use super::*;
 
-    /// Each hook that mentions priority keeps it for the few facts every session needs, and the
-    /// briefing tells agents to update a changed fact rather than add a contradicting one.
+    /// The briefing keeps priority for the few facts every session needs and tells agents to
+    /// update a changed fact rather than add a contradicting one. The prompt hook gives no
+    /// memory-saving advice: the 10-prompt checkpoint pushed saves nobody asked for.
     #[test]
     fn hooks_keep_priority_for_few_facts_and_brief_on_updates() {
-        for (name, script) in [("SessionStart", SESSION_START_HOOK), ("UserPromptSubmit", USER_PROMPT_HOOK)] {
-            assert!(!script.contains("priority") || script.contains("few"), "{name} hook");
-        }
+        assert!(SESSION_START_HOOK.contains("Priority only for the few facts"));
         assert!(SESSION_START_HOOK.contains("gm_memory_update"));
+        for advice in ["gm_memory_add", "gm_session_analyze", "checkpoint"] {
+            assert!(!USER_PROMPT_HOOK.contains(advice), "prompt hook mentions {advice}");
+        }
+    }
+
+    /// Every channel routes code exploration to the MCP tools; none sends agents to the skill.
+    #[test]
+    fn hooks_route_to_mcp_tools() {
+        for script in [PRE_TOOL_HOOK, SESSION_START_HOOK] {
+            assert!(script.contains("gm_search") && script.contains("gm_fn"));
+            assert!(!script.contains("Use /gm"));
+        }
     }
 }

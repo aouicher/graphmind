@@ -104,35 +104,25 @@ pub fn uninstall_claude_md_block() {
 /// section (`graphmind sync`).
 pub(crate) const GM_INSTRUCTIONS: &str = r#"## Mandatory: Code exploration via graphmind
 
-In any graphmind-registered project, ALWAYS use `/gm` as the FIRST step for ANY code exploration, architecture understanding, or symbol lookup. This applies to:
-- Answering questions about how something works
-- Finding symbols, callers, dependencies, outlines
-- Understanding code before making changes
-- Exploring architecture or blast radius
+In any graphmind-registered project, code exploration goes through the graphmind MCP tools FIRST, before grep/rg/find, Glob, reading whole files or spawning Explore agents:
 
-**Do NOT** spawn Explore agents, use grep/find/Glob for code structure, or delegate code search to sub-agents until `/gm` has been tried first.
+| Need | Tool |
+|------|------|
+| Find a symbol by name or intent | `gm_search` |
+| Read one symbol: source + callers + callees | `gm_fn` (prefer it over Read when you know the name) |
+| Structure of a file before reading it | `gm_outline` |
+| Who reaches this function | `gm_who_calls_chain`, `gm_query` |
+| Blast radius before changing a function or file | `gm_fn_impact`, `gm_impact` |
+| Impact of the current diff, before a commit or PR | `gm_diff_impact` |
+| A symbol in another registered project | `gm_cross_query` |
 
-To **read** a symbol's source code, use `/gm-fn <symbol>` — it returns full source + callers + callees in one call. Prefer it over Read when you already know the symbol name.
+Grep stays right for string literals, config values, env vars, logs and non-code files. In a registered project, a grep for a code symbol is refused by the graphmind hook; if graphmind can't answer, re-run it with `# graphmind-tried` appended.
 
-Only fall back to grep for: string literals, config values, env vars, non-code patterns.
+When you delegate code work to a sub-agent, tell it to use these tools. In another git worktree, pass `project=<absolute path of the worktree>`.
 
-Invoke: `Skill(skill: "gm", args: "<your query>")`
+Outside a registered project (`graphmind which` prints nothing and exits with code 1), use `gm_list_projects` and pass `project=<slug>` for questions about a registered project. For the current folder when it is not registered, use your normal tools (and suggest `graphmind init` to index it). The user can also type `/gm <query>`.
 
-Outside a registered project (`graphmind which` prints nothing and exits with code 1), use `/gm` for questions about a registered project: it lists the registered projects (`graphmind list`) and targets the one the question is about with `--slug`. For a question about the current folder when it is not registered, use your normal tools (and suggest `graphmind init` to index it).
-
-**Auto-memory — mandatory behavior**: You MUST proactively save knowledge to graphmind memory **during** and after every session, without waiting for the user to ask. Save immediately when something is decided or discovered — do not wait for the end of the session.
-
-Categories and commands:
-- Architectural decisions → `graphmind memory add "<decision>" --type decision`
-- Patterns/conventions → `--type pattern` or `--type convention`
-- Bugs found or fixed → `--type bug`
-- Only the few facts every session needs → add `--priority` (injected every session, so each extra one crowds out the others)
-- Cross-project or user-level facts → add `--global`
-
-In a registered project: save without `--global` by default (project-scoped).
-Outside a registered project: save with `--slug <project>` when the fact is about that project; use `--global` only for cross-project or personal facts.
-
-Be selective — only facts useful in a future session. Skip task details and temporary state."#;
+**Memory**: when a durable decision, convention or bug emerges, save it with `gm_memory_add` (type decision, convention, pattern or bug), project-scoped by default, `global=true` for cross-project or personal facts. When the user corrects a decision, update its fact (`gm_memory_update`) instead of adding another. `priority` only for the few facts every session needs. Skip task progress and anything derivable from code or git."#;
 
 fn gm_block() -> String {
     let version = env!("CARGO_PKG_VERSION");
@@ -201,26 +191,30 @@ fn gm_block_edited(existing: &str) -> bool {
 mod tests {
     use super::*;
 
-    /// A block written by the version that told agents to use `--priority` for critical facts is
-    /// unedited: setup replaces it with the current text, while a block the person changed is kept.
+    /// A block graphmind wrote (its text matches its recorded fingerprint) is replaced by the
+    /// current text; a block the person changed is kept.
     #[test]
-    fn a_block_with_the_previous_priority_line_is_replaced_unless_edited() {
-        assert!(gm_block().contains("Only the few facts every session needs → add `--priority`"));
-        let previous_line = "- Critical always-needed facts → add `--priority` (injected every session)";
-        let previous = gm_block().replace(
-            "- Only the few facts every session needs → add `--priority` (injected every session, so each extra one crowds out the others)",
-            previous_line,
-        );
-        assert!(previous.contains(previous_line), "the previous line is in the block");
-        // The fingerprint 0.3.12 recorded in the blocks it wrote.
-        assert_eq!(gm_fingerprint(&gm_block_body(&previous)), "9f04d679619395e4");
+    fn an_unedited_previous_block_is_replaced_unless_edited() {
+        let previous = gm_block().replace("**Memory**", "**Earlier memory text**");
         let marked = |block: &str| {
             let hash = gm_fingerprint(&gm_block_body(block));
             block.replacen("<!-- GM:START -->", &format!("<!-- GM:START -->\n<!-- GM:HASH:{hash} -->"), 1)
         };
-
         assert!(!gm_block_edited(&marked(&previous)));
-        assert!(gm_block_edited(&marked(&previous).replace("Be selective", "Be very selective")));
+        assert!(gm_block_edited(&marked(&previous).replace("Earlier", "My own")));
         assert!(!gm_block_edited(&gm_block_marked()));
+    }
+
+    /// The block routes code exploration to the MCP tools, not the `/gm` skill, and keeps
+    /// priority for the few facts every session needs.
+    #[test]
+    fn the_block_routes_to_mcp_tools() {
+        let block = gm_block();
+        for tool in ["gm_search", "gm_fn", "gm_outline", "gm_fn_impact", "gm_diff_impact"] {
+            assert!(block.contains(tool), "{tool}");
+        }
+        assert!(!block.contains("Skill(skill"));
+        assert!(!block.contains("MUST"));
+        assert!(block.contains("only for the few facts every session needs"));
     }
 }

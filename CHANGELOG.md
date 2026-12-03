@@ -5,6 +5,18 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ## [Unreleased]
 
+### Changed
+
+- **A grep for a code symbol is refused in a registered project.** The Claude Code search hook now refuses a `grep`/`rg`/`ugrep`/`ag` or Grep-tool search whose pattern names a code symbol (camelCase, snake_case, `Mod::Name`, `Class#method`, `def|class|fn … name`), every time, with the graphmind tool to use instead. String literals, ALL_CAPS names, config, logs and non-code files are left alone, counting searches too. A command containing `graphmind-tried` runs. `echo nudge > ~/.graphmind/search-hook-mode` turns the refusal back into a reminder. Other searches (find, Glob, Explore agents) still get one reminder per session.
+- **Reading a large source file whole gets a reminder.** A Read of a source file of 300 lines or more without offset or limit suggests `gm_outline` and `gm_fn`, once per file and at most five times per session.
+- **One route for code exploration: the MCP tools.** The CLAUDE.md block, the session briefing, the search hook and the MCP server instructions all point to `gm_search`, `gm_fn`, `gm_outline`, the impact tools and `gm_diff_impact`, instead of the `/gm` skill for some and the tools for others. `/gm` stays for the person to type.
+- **Memory is no longer pushed on every session.** The "MUST save" wording is gone, and the prompt hook no longer asks for a `gm_session_analyze` every 10 prompts. Saving a durable decision, convention or bug is unchanged.
+- **Prompt search terms handle French.** Elisions (`l'appli`, `s'installe`) and common filler words (`mais`, `alors`, `par contre`…) no longer end up as search terms for the code and memory the prompt hook injects.
+
+### Upgrading
+
+Run `graphmind setup` (or let auto-setup run): it rewrites the hooks and the CLAUDE.md block. A block you edited is kept; delete it to get the current one. Sections written by `graphmind sync` in a project's CLAUDE.md are updated by the next `graphmind sync`.
+
 ## [0.3.15] - 2026-11-30
 
 ### Changed

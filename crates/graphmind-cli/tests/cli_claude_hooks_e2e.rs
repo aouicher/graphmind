@@ -42,7 +42,7 @@ fn install_migrates_old_entries_and_keeps_other_hooks() {
 
     let pre = h["PreToolUse"].as_array().unwrap();
     let matchers: Vec<_> = pre.iter().map(|e| e["matcher"].as_str().unwrap()).collect();
-    assert_eq!(matchers, ["Bash", "Grep", "Glob", "Agent"], "{pre:?}");
+    assert_eq!(matchers, ["Bash", "Grep", "Glob", "Agent", "Read"], "{pre:?}");
     let bash_cmds: Vec<_> = pre[0]["hooks"].as_array().unwrap().iter().map(|x| x["command"].as_str().unwrap()).collect();
     assert_eq!(bash_cmds, ["/usr/local/bin/my-guard.py", gm("graphmind-search.sh").as_str()]);
     for event in ["SessionStart", "UserPromptSubmit"] {
@@ -141,26 +141,58 @@ fn no_auto_setup_without_installed_hooks() {
 
 /// Runs an installed hook script the way Claude Code does: JSON on stdin, cwd in the project.
 fn run_hook(env: &CliTestEnv, script: &str, cwd: &std::path::Path, input: &Value) -> String {
+    run_hook_env(env, script, cwd, input, &[])
+}
+
+fn run_hook_env(env: &CliTestEnv, script: &str, cwd: &std::path::Path, input: &Value, vars: &[(&str, &str)]) -> String {
     use std::io::Write;
-    let mut child = std::process::Command::new("bash")
-        .arg(env.home.path().join(".claude/hooks").join(script))
+    let mut cmd = std::process::Command::new("bash");
+    cmd.arg(env.home.path().join(".claude/hooks").join(script))
         .current_dir(cwd)
         .env("HOME", env.home.path())
         .env("GRAPHMIND_NO_AUTO_BUILD", "1")
         .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
+        .stdout(std::process::Stdio::piped());
+    for (k, v) in vars {
+        cmd.env(k, v);
+    }
+    let mut child = cmd.spawn().unwrap();
     child.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
     let out = child.wait_with_output().unwrap();
     String::from_utf8_lossy(&out.stdout).to_string()
 }
 
-/// The search hook nudges toward graphmind for the ways Claude Code searches: the Grep and Glob
-/// tools where they exist, and search commands through Bash, including the ugrep/bfs native
-/// builds use and searches after `cd … &&`. Output filtered through a pipe isn't a code search.
+/// What the search hook did with one tool call.
+#[derive(Debug, PartialEq)]
+enum Outcome {
+    Deny,
+    Remind,
+    Nothing,
+}
+
+fn outcome(out: &str) -> Outcome {
+    if out.trim().is_empty() {
+        return Outcome::Nothing;
+    }
+    let v: Value = serde_json::from_str(out).unwrap_or_else(|e| panic!("hook output is not JSON ({e}): {out}"));
+    let h = &v["hookSpecificOutput"];
+    assert_eq!(h["hookEventName"], "PreToolUse", "{out}");
+    if h["permissionDecision"] == "deny" {
+        assert!(h["permissionDecisionReason"].as_str().unwrap().contains("gm_search"), "{out}");
+        Outcome::Deny
+    } else {
+        assert!(h["additionalContext"].as_str().unwrap().contains("graphmind-indexed"), "{out}");
+        Outcome::Remind
+    }
+}
+
+/// The search hook refuses a grep for a code symbol and points to graphmind, reminds once for
+/// other searches (the Grep and Glob tools, find, Explore agents), and leaves alone output
+/// filtered through a pipe, counts, graphmind itself, string literals' cousins (env vars,
+/// config, logs) only get the reminder, and a command marked `graphmind-tried` runs.
 #[test]
-fn search_hook_nudges_for_code_searches() {
+fn search_hook_routes_code_searches() {
+    use Outcome::*;
     if std::process::Command::new("jq").arg("--version").output().is_err() {
         return; // the hooks need jq
     }
@@ -168,30 +200,93 @@ fn search_hook_nudges_for_code_searches() {
     current_setup(&env);
     let project = env.fixture_path();
     env.run_ok(&["install", "hook-claude"]);
+    let bash = |c: &str| json!({"tool_name": "Bash", "tool_input": {"command": c}});
     let cases = [
-        (json!({"tool_name": "Grep", "tool_input": {"pattern": "x"}}), true),
-        (json!({"tool_name": "Glob", "tool_input": {"pattern": "**/*.rs"}}), true),
-        (json!({"tool_name": "Bash", "tool_input": {"command": "rg fetchInBatches src"}}), true),
-        (json!({"tool_name": "Bash", "tool_input": {"command": "cd src && rg fetchInBatches"}}), true),
-        (json!({"tool_name": "Bash", "tool_input": {"command": "cd /tmp/graphmind-x && rg foo"}}), true),
-        (json!({"tool_name": "Bash", "tool_input": {"command": "test -d src || rg fetchUser"}}), true),
-        (json!({"tool_name": "Bash", "tool_input": {"command": "rg graphmind_config src"}}), true),
-        (json!({"tool_name": "Bash", "tool_input": {"command": "ugrep -r fetchInBatches ."}}), true),
-        (json!({"tool_name": "Bash", "tool_input": {"command": "bfs . -name '*.rs'"}}), true),
-        (json!({"tool_name": "Agent", "tool_input": {"subagent_type": "Explore", "prompt": "list the modules"}}), true),
-        (json!({"tool_name": "Bash", "tool_input": {"command": "cargo test 2>&1 | grep FAILED"}}), false),
-        (json!({"tool_name": "Bash", "tool_input": {"command": "graphmind search fetch"}}), false),
-        (json!({"tool_name": "Bash", "tool_input": {"command": "cd /tmp/graphmind-x && graphmind search fetch"}}), false),
-        (json!({"tool_name": "Read", "tool_input": {"file_path": "a.rs"}}), false),
+        (json!({"tool_name": "Grep", "tool_input": {"pattern": "x"}}), Remind),
+        (json!({"tool_name": "Grep", "tool_input": {"pattern": "buyOrderCreated"}}), Deny),
+        (json!({"tool_name": "Grep", "tool_input": {"pattern": "api_key", "glob": "*.yml"}}), Remind),
+        (json!({"tool_name": "Glob", "tool_input": {"pattern": "**/*.rs"}}), Remind),
+        (bash("rg fetchInBatches src"), Deny),
+        (bash("cd src && rg fetchInBatches"), Deny),
+        (bash("cd /tmp/graphmind-x && rg foo"), Remind),
+        (bash("test -d src || rg fetchUser"), Deny),
+        (bash("rg graphmind_config src"), Deny),
+        (bash("ugrep -r fetchInBatches ."), Deny),
+        (bash("rtk grep -rn 'def process_order' app/"), Deny),
+        (bash("grep -rn \"Payments::BankCard\" app"), Deny),
+        (bash("grep -rn AWS_REGION ."), Remind),
+        (bash("grep -rn user_id log/production.log"), Remind),
+        (bash("rg user_id --include=*.yml"), Remind),
+        (bash("grep -rn \"Something went wrong\" app"), Remind),
+        (bash("rg -c fetchUser src"), Nothing),
+        (bash("rg fetchUser src # graphmind-tried"), Nothing),
+        (bash("bfs . -name '*.rs'"), Remind),
+        (json!({"tool_name": "Agent", "tool_input": {"subagent_type": "Explore", "prompt": "list the modules"}}), Remind),
+        (bash("cargo test 2>&1 | grep FAILED"), Nothing),
+        (bash("graphmind search fetch"), Nothing),
+        (bash("cd /tmp/graphmind-x && graphmind search fetch"), Nothing),
+        (json!({"tool_name": "Read", "tool_input": {"file_path": "a.rs"}}), Nothing),
     ];
-    for (i, (mut input, nudges)) in cases.into_iter().enumerate() {
-        input["session_id"] = json!(format!("search-{i}")); // once per session: a fresh one each
+    for (i, (mut input, expected)) in cases.into_iter().enumerate() {
+        input["session_id"] = json!(format!("search-{i}")); // the reminder is once per session: a fresh one each
         let out = run_hook(&env, "graphmind-search.sh", &project, &input);
-        assert_eq!(out.contains("graphmind-indexed"), nudges, "{input}: {out}");
+        assert_eq!(outcome(&out), expected, "{input}: {out}");
     }
 }
 
-/// Every PreToolUse matcher the install registers reaches a nudge for some input, so a matcher
+/// A symbol grep is refused every time, not once per session, while the reminder for other
+/// searches stays once per session. `nudge` in ~/.graphmind/search-hook-mode turns the refusal
+/// into a reminder.
+#[test]
+fn symbol_grep_is_refused_every_time_unless_nudge_mode() {
+    if std::process::Command::new("jq").arg("--version").output().is_err() {
+        return; // the hooks need jq
+    }
+    let env = CliTestEnv::new();
+    current_setup(&env);
+    let project = env.fixture_path();
+    env.run_ok(&["install", "hook-claude"]);
+    let symbol = json!({"tool_name": "Bash", "tool_input": {"command": "rg fetchInBatches src"}, "session_id": "same"});
+    let other = json!({"tool_name": "Glob", "tool_input": {"pattern": "**/*.rs"}, "session_id": "same"});
+    for _ in 0..3 {
+        assert_eq!(outcome(&run_hook(&env, "graphmind-search.sh", &project, &symbol)), Outcome::Deny);
+    }
+    assert_eq!(outcome(&run_hook(&env, "graphmind-search.sh", &project, &other)), Outcome::Remind);
+    assert_eq!(outcome(&run_hook(&env, "graphmind-search.sh", &project, &other)), Outcome::Nothing);
+
+    std::fs::write(env.home.path().join(".graphmind/search-hook-mode"), "nudge\n").unwrap();
+    assert_eq!(outcome(&run_hook(&env, "graphmind-search.sh", &project, &symbol)), Outcome::Remind);
+}
+
+/// Reading a large source file whole gets a reminder, once per file; a ranged read, a small file
+/// or a non-code file gets nothing.
+#[test]
+fn large_source_read_gets_one_reminder_per_file() {
+    if std::process::Command::new("jq").arg("--version").output().is_err() {
+        return; // the hooks need jq
+    }
+    let env = CliTestEnv::new();
+    current_setup(&env);
+    let project = env.fixture_path();
+    env.run_ok(&["install", "hook-claude"]);
+    let file = project.join("src/services/wallet.rs");
+    let read = |extra: Value| {
+        let mut input = json!({"tool_name": "Read", "tool_input": {"file_path": file.to_str().unwrap()}, "session_id": "reads"});
+        if let Value::Object(m) = extra {
+            for (k, v) in m {
+                input["tool_input"][k] = v;
+            }
+        }
+        outcome(&run_hook_env(&env, "graphmind-search.sh", &project, &input, &[("GRAPHMIND_READ_NUDGE_LINES", "10")]))
+    };
+    assert_eq!(read(json!({"offset": 5})), Outcome::Nothing, "ranged read");
+    assert_eq!(read(json!({})), Outcome::Remind);
+    assert_eq!(read(json!({})), Outcome::Nothing, "once per file");
+    let small = json!({"tool_name": "Read", "tool_input": {"file_path": file.to_str().unwrap()}, "session_id": "small"});
+    assert_eq!(outcome(&run_hook(&env, "graphmind-search.sh", &project, &small)), Outcome::Nothing, "below the default 300 lines");
+}
+
+/// Every PreToolUse matcher the install registers reaches the hook for some input, so a matcher
 /// added to HOOKS without a case in the script (or the other way round) fails here.
 #[test]
 fn every_search_hook_matcher_nudges() {
@@ -210,17 +305,19 @@ fn every_search_hook_matcher_nudges() {
         .map(|e| e["matcher"].as_str().unwrap().to_string())
         .collect();
     assert!(!matchers.is_empty(), "{settings}");
+    let big = project.join("src/services/wallet.rs");
     for (i, matcher) in matchers.iter().enumerate() {
         let mut input = match matcher.as_str() {
             "Grep" => json!({"tool_name": "Grep", "tool_input": {"pattern": "x"}}),
             "Glob" => json!({"tool_name": "Glob", "tool_input": {"pattern": "**/*.rs"}}),
             "Agent" => json!({"tool_name": "Agent", "tool_input": {"subagent_type": "Explore", "prompt": "x"}}),
-            "Bash" => json!({"tool_name": "Bash", "tool_input": {"command": "rg fetchInBatches src"}}),
+            "Bash" => json!({"tool_name": "Bash", "tool_input": {"command": "find . -name '*.rs'"}}),
+            "Read" => json!({"tool_name": "Read", "tool_input": {"file_path": big.to_str().unwrap()}}),
             other => panic!("no sample input for the {other} matcher: add one here and a case to the script"),
         };
         input["session_id"] = json!(format!("matcher-{i}"));
-        let out = run_hook(&env, "graphmind-search.sh", &project, &input);
-        assert!(out.contains("graphmind-indexed"), "{matcher} does not nudge: {out}");
+        let out = run_hook_env(&env, "graphmind-search.sh", &project, &input, &[("GRAPHMIND_READ_NUDGE_LINES", "10")]);
+        assert_ne!(outcome(&out), Outcome::Nothing, "{matcher} does not reach the hook: {out}");
     }
 }
 
@@ -535,4 +632,27 @@ fn session_hook_skips_only_resume_and_fork() {
         let out = run_hook(&env, "graphmind-session.sh", &project, &input);
         assert!(out.contains("terraform apply"), "{id}: a missing source or unreadable input briefs: {out}");
     }
+}
+
+/// The prompt hook's search terms drop French filler words and elisions: "s'installe" is
+/// searched as "installe", not "sinstalle". No memory checkpoint is injected any more.
+#[test]
+fn prompt_hook_search_terms_handle_french() {
+    if std::process::Command::new("jq").arg("--version").output().is_err() {
+        return; // the hooks need jq
+    }
+    let env = CliTestEnv::new();
+    current_setup(&env);
+    let project = env.fixture_path();
+    env.run_ok(&["install", "hook-claude"]);
+    let prompt = "mais alors pourquoi l'appli s'installe mal sur staging par contre";
+    let mut last = String::new();
+    for _ in 0..10 {
+        let input = json!({"prompt": prompt, "session_id": "fr"});
+        last = run_hook(&env, "graphmind-prompt.sh", &project, &input);
+    }
+    assert!(!last.contains("checkpoint"), "no memory checkpoint: {last}");
+    let cache = std::fs::read_to_string(env.home.path().join(".graphmind/hook-state/fr/search-cache.txt")).unwrap();
+    let terms = cache.lines().last().unwrap().split('|').nth(1).unwrap().to_string();
+    assert_eq!(terms, "appli installe mal staging", "{cache}");
 }

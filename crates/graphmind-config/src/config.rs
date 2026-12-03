@@ -64,7 +64,11 @@ pub struct LicenseConfig {
 ///
 /// v8 — `/gm` works outside an indexed project: the skill lists the registered projects and
 /// passes `--slug` to every command. Setup rewrites the skills and the CLAUDE.md block.
-pub const SETUP_VERSION: u32 = 8;
+///
+/// v9 — code exploration is routed to the MCP tools (not the `/gm` skill), symbol greps are
+/// refused by the search hook, and memory is no longer pushed on every session. Setup rewrites
+/// the CLAUDE.md block and the hooks.
+pub const SETUP_VERSION: u32 = 9;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct McpConfig {
