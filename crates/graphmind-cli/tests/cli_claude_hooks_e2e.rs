@@ -198,6 +198,7 @@ fn search_hook_routes_code_searches() {
     }
     let env = CliTestEnv::new();
     current_setup(&env);
+    env.run_ok(&["build", "hooks-test"]); // the refusal needs a built graph
     let project = env.fixture_path();
     env.run_ok(&["install", "hook-claude"]);
     let bash = |c: &str| json!({"tool_name": "Bash", "tool_input": {"command": c}});
@@ -220,6 +221,27 @@ fn search_hook_routes_code_searches() {
         (bash("grep -rn \"Something went wrong\" app"), Remind),
         (bash("rg -c fetchUser src"), Nothing),
         (bash("rg fetchUser src # graphmind-tried"), Nothing),
+        // The Grep tool has no command to append a comment to: the marker goes in the pattern.
+        (json!({"tool_name": "Grep", "tool_input": {"pattern": "buyOrderCreated|graphmind-tried"}}), Nothing),
+        (json!({"tool_name": "Grep", "tool_input": {"pattern": "buyOrderCreated", "output_mode": "count"}}), Nothing),
+        // Only the pattern is classified: file operands and string literals are not symbol lookups.
+        (bash("grep -n FROM Dockerfile.dev"), Remind),
+        (bash("grep -rn user_id app/models"), Remind),
+        (bash("grep -rn created_at db/schema.rb"), Remind),
+        (bash("grep -rn 'Failed to fetch user_id' app"), Remind),
+        (bash("grep -rn 'type of' app"), Remind),
+        (bash("grep -rn TODO user_service"), Remind),
+        (json!({"tool_name": "Grep", "tool_input": {"pattern": "x", "path": "/private/tmp/proj"}}), Remind),
+        (json!({"tool_name": "Grep", "tool_input": {"pattern": "fetchInBatches", "path": "/private/tmp/proj"}}), Deny),
+        // A declaration is a symbol lookup; a flag's value is not the pattern.
+        (bash("grep -rn 'class Wallet' app"), Deny),
+        (bash("rg -A 3 fetchInBatches src"), Deny),
+        (bash("rg -e fetchInBatches src"), Deny),
+        // Prefixes that run a search, and a description the agent writes, never exempt it.
+        (bash("git grep fetchInBatches"), Deny),
+        (bash("sudo grep -rn fetchInBatches src"), Deny),
+        (bash("env rg fetchInBatches src"), Deny),
+        (json!({"tool_name": "Bash", "tool_input": {"command": "rg fetchInBatches src", "description": "Find all usages"}}), Deny),
         (bash("bfs . -name '*.rs'"), Remind),
         (json!({"tool_name": "Agent", "tool_input": {"subagent_type": "Explore", "prompt": "list the modules"}}), Remind),
         (bash("cargo test 2>&1 | grep FAILED"), Nothing),
@@ -244,6 +266,7 @@ fn symbol_grep_is_refused_every_time_unless_nudge_mode() {
     }
     let env = CliTestEnv::new();
     current_setup(&env);
+    env.run_ok(&["build", "hooks-test"]); // the refusal needs a built graph
     let project = env.fixture_path();
     env.run_ok(&["install", "hook-claude"]);
     let symbol = json!({"tool_name": "Bash", "tool_input": {"command": "rg fetchInBatches src"}, "session_id": "same"});
@@ -254,8 +277,34 @@ fn symbol_grep_is_refused_every_time_unless_nudge_mode() {
     assert_eq!(outcome(&run_hook(&env, "graphmind-search.sh", &project, &other)), Outcome::Remind);
     assert_eq!(outcome(&run_hook(&env, "graphmind-search.sh", &project, &other)), Outcome::Nothing);
 
-    std::fs::write(env.home.path().join(".graphmind/search-hook-mode"), "nudge\n").unwrap();
+    // The refusal tells the Grep tool how to get through: it has no command to append a comment to.
+    let grep_tool = json!({"tool_name": "Grep", "tool_input": {"pattern": "fetchInBatches"}, "session_id": "same"});
+    let out = run_hook(&env, "graphmind-search.sh", &project, &grep_tool);
+    assert_eq!(outcome(&out), Outcome::Deny);
+    assert!(out.contains("|graphmind-tried"), "{out}");
+    assert!(!out.contains("# graphmind-tried"), "{out}");
+
+    let mode = env.home.path().join(".graphmind/search-hook-mode");
+    std::fs::write(&mode, "nudge\n").unwrap();
     assert_eq!(outcome(&run_hook(&env, "graphmind-search.sh", &project, &symbol)), Outcome::Remind);
+    std::fs::write(&mode, "off\n").unwrap();
+    assert_eq!(outcome(&run_hook(&env, "graphmind-search.sh", &project, &symbol)), Outcome::Nothing, "off");
+}
+
+/// A registered project whose graph is not built yet cannot answer a symbol lookup: the grep runs.
+#[test]
+fn symbol_grep_runs_until_the_graph_is_built() {
+    if std::process::Command::new("jq").arg("--version").output().is_err() {
+        return; // the hooks need jq
+    }
+    let env = CliTestEnv::new();
+    current_setup(&env);
+    let project = env.fixture_path();
+    env.run_ok(&["install", "hook-claude"]);
+    let symbol = json!({"tool_name": "Bash", "tool_input": {"command": "rg fetchInBatches src"}, "session_id": "unbuilt"});
+    assert_eq!(outcome(&run_hook(&env, "graphmind-search.sh", &project, &symbol)), Outcome::Nothing);
+    env.run_ok(&["build", "hooks-test"]);
+    assert_eq!(outcome(&run_hook(&env, "graphmind-search.sh", &project, &symbol)), Outcome::Deny);
 }
 
 /// Reading a large source file whole gets a reminder, once per file; a ranged read, a small file

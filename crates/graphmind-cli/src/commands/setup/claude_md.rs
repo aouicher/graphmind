@@ -116,7 +116,7 @@ In any graphmind-registered project, code exploration goes through the graphmind
 | Impact of the current diff, before a commit or PR | `gm_diff_impact` |
 | A symbol in another registered project | `gm_cross_query` |
 
-Grep stays right for string literals, config values, env vars, logs and non-code files. In a registered project, a grep for a code symbol is refused by the graphmind hook; if graphmind can't answer, re-run it with `# graphmind-tried` appended.
+Grep stays right for string literals, config values, env vars, logs and non-code files. In a registered project, a grep for a code symbol is refused by the graphmind hook; if graphmind can't answer, re-run it with `# graphmind-tried` appended (Grep tool: `|graphmind-tried` appended to the pattern).
 
 When you delegate code work to a sub-agent, tell it to use these tools. In another git worktree, pass `project=<absolute path of the worktree>`.
 
@@ -191,17 +191,24 @@ fn gm_block_edited(existing: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// The 0.3.15 block, frozen: its text and the fingerprint 0.3.15 recorded in the blocks it
+    /// wrote (`<!-- GM:HASH:a15c7a118b6aeb98 -->`). If `gm_fingerprint` or `gm_block_body` ever
+    /// change, every installed block would read as edited and setup would keep it: this fails
+    /// first. The fixture is not the current text, so it is never updated with it.
+    const BLOCK_0_3_15: &str = include_str!("fixtures/gm_block_0.3.15.md");
+    const BLOCK_0_3_15_FINGERPRINT: &str = "a15c7a118b6aeb98";
+
     /// A block graphmind wrote (its text matches its recorded fingerprint) is replaced by the
-    /// current text; a block the person changed is kept.
+    /// current text; a block the person changed is kept. Checked on the real 0.3.15 block.
     #[test]
-    fn an_unedited_previous_block_is_replaced_unless_edited() {
-        let previous = gm_block().replace("**Memory**", "**Earlier memory text**");
-        let marked = |block: &str| {
-            let hash = gm_fingerprint(&gm_block_body(block));
-            block.replacen("<!-- GM:START -->", &format!("<!-- GM:START -->\n<!-- GM:HASH:{hash} -->"), 1)
-        };
-        assert!(!gm_block_edited(&marked(&previous)));
-        assert!(gm_block_edited(&marked(&previous).replace("Earlier", "My own")));
+    fn an_installed_0_3_15_block_is_replaced_unless_edited() {
+        let installed = format!(
+            "<!-- GM:START -->\n<!-- GM:HASH:{BLOCK_0_3_15_FINGERPRINT} -->\n<!-- GM:VERSION:0.3.15 -->\n\n{BLOCK_0_3_15}\n\n<!-- GM:END -->"
+        );
+        assert_eq!(gm_fingerprint(&gm_block_body(&installed)), BLOCK_0_3_15_FINGERPRINT);
+        assert!(!gm_block_edited(&installed), "an unedited 0.3.15 block is replaced");
+        assert!(gm_block_edited(&installed.replace("ALWAYS use `/gm`", "prefer `/gm`")), "an edited one is kept");
+        assert_ne!(gm_block_body(&installed), gm_block_body(&gm_block()), "the current text differs from 0.3.15");
         assert!(!gm_block_edited(&gm_block_marked()));
     }
 

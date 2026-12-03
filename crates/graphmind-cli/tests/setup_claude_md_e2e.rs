@@ -155,9 +155,14 @@ Outside a registered project: always use `--global`.
 
 Be selective — only facts useful in a future session. Skip task details and temporary state."#;
 
-/// That block as setup wrote it (fingerprint `a3525aa0ac26eaef`) and without its fingerprint.
-fn previous_stock_blocks() -> [String; 2] {
+/// The 0.3.15 block as setup wrote it (fingerprint `a15c7a118b6aeb98`), frozen in a fixture.
+const BLOCK_0_3_15: &str = include_str!("../src/commands/setup/fixtures/gm_block_0.3.15.md");
+
+/// That block as setup wrote it (fingerprint `a3525aa0ac26eaef`), without its fingerprint, and the
+/// 0.3.15 block with its fingerprint.
+fn previous_stock_blocks() -> [String; 3] {
     [
+        format!("<!-- GM:START -->\n<!-- GM:HASH:a15c7a118b6aeb98 -->\n<!-- GM:VERSION:0.3.15 -->\n\n{BLOCK_0_3_15}\n\n<!-- GM:END -->"),
         format!("<!-- GM:START -->\n<!-- GM:HASH:a3525aa0ac26eaef -->\n<!-- GM:VERSION:0.3.2 -->\n\n{STOCK_BLOCK_GM_SKILL}\n\n<!-- GM:END -->"),
         format!("<!-- GM:START -->\n<!-- GM:VERSION:0.3.2 -->\n\n{STOCK_BLOCK_GM_SKILL}\n\n<!-- GM:END -->"),
     ]
