@@ -5,6 +5,8 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ## [Unreleased]
 
+## [0.3.16] - 2026-12-04
+
 ### Changed
 
 - **A grep for a code symbol is refused in a registered project.** The Claude Code search hook now refuses a `grep`/`rg`/`ugrep`/`ag` (also after `git`, `sudo`, `env`) or Grep-tool search whose pattern names a code symbol (camelCase, snake_case, `Mod::Name`, `Class#method`, `def|class|fn … name`), every time, with the graphmind tool to use instead, once the project's graph is built. Only the pattern is classified: file names, string literals, `*_id`/`*_at`/`*_url`/`*_key` names, ALL_CAPS names, config, logs and non-code files are left alone, and so are counting searches (Grep tool included). A Bash command ending in `# graphmind-tried`, or a Grep pattern ending in `|graphmind-tried`, runs. `echo nudge > ~/.graphmind/search-hook-mode` turns the refusal back into a reminder and `off` switches the search hook off.
