@@ -68,7 +68,11 @@ pub struct LicenseConfig {
 /// v9 — code exploration is routed to the MCP tools (not the `/gm` skill), symbol greps are
 /// refused by the search hook, and memory is no longer pushed on every session. Setup rewrites
 /// the CLAUDE.md block and the hooks.
-pub const SETUP_VERSION: u32 = 9;
+///
+/// v10 — the CLAUDE.md block lists the tools by need with their CLI fallback (gm_map, gm_deps,
+/// gm_listeners, the refactoring tools, gm_memory_search) and says what the graph doesn't hold
+/// yet. Setup rewrites the block.
+pub const SETUP_VERSION: u32 = 10;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct McpConfig {

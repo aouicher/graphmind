@@ -5,6 +5,17 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ## [Unreleased]
 
+### Changed
+
+- **The CLAUDE.md block lists the graphmind tools agents were missing.** It now names, by need, `gm_map` (where to start), `gm_deps` / `gm_impact` (what a file uses / what depends on it), `gm_listeners` (who handles a domain event), `gm_query`, the refactoring tools (`gm_dead_code`, `gm_cycles`, `gm_similar`) and `gm_memory_search`, next to the ones already there. Claude Code often loads MCP tools on demand, showing agents only their names: a tool the block doesn't name for a need was rarely used.
+- **A CLI column for every tool**, for sessions where the MCP tools aren't loaded (`graphmind search`, `graphmind fn`, `graphmind listeners`…).
+- **The block says what the graph doesn't hold yet**: code changed and not yet committed. Agents read that code directly instead of concluding it doesn't exist. The MCP server instructions say the same and name `gm_map`, `gm_deps` and `gm_listeners`.
+- **Saving a memory outside a registered project** goes to that project (`project=<slug>`) when the fact is about one; `global=true` stays for cross-project or personal facts.
+
+### Upgrading
+
+Auto-setup (or `graphmind setup`) rewrites the CLAUDE.md block. A block you edited is kept; delete it to get the current one.
+
 ## [0.3.16] - 2026-12-04
 
 ### Changed
