@@ -104,25 +104,31 @@ pub fn uninstall_claude_md_block() {
 /// section (`graphmind sync`).
 pub(crate) const GM_INSTRUCTIONS: &str = r#"## Mandatory: Code exploration via graphmind
 
-In any graphmind-registered project, code exploration goes through the graphmind MCP tools FIRST, before grep/rg/find, Glob, reading whole files or spawning Explore agents:
+In a graphmind-registered project (`graphmind which` exits 0), explore code with graphmind FIRST, before grep/rg/find, Glob, reading whole files or spawning Explore agents. The MCP tools are `mcp__graphmind__gm_*` (load them with ToolSearch when they are deferred); without MCP, the CLI column does the same.
 
-| Need | Tool |
-|------|------|
-| Find a symbol by name or intent | `gm_search` |
-| Read one symbol: source + callers + callees | `gm_fn` (prefer it over Read when you know the name) |
-| Structure of a file before reading it | `gm_outline` |
-| Who reaches this function | `gm_who_calls_chain`, `gm_query` |
-| Blast radius before changing a function or file | `gm_fn_impact`, `gm_impact` |
-| Impact of the current diff, before a commit or PR | `gm_diff_impact` |
-| A symbol in another registered project | `gm_cross_query` |
+| When you need | MCP tool | CLI |
+|---|---|---|
+| A symbol, by name or intent | `gm_search` | `graphmind search "<query>"` |
+| One symbol's source + callers + callees (over Read) | `gm_fn` | `graphmind fn <name>` |
+| Where a symbol is and who calls it, without source | `gm_query` | `graphmind query <name>` |
+| A file's structure, before reading it | `gm_outline` | `graphmind outline <file>` |
+| The project's main files, to get oriented | `gm_map` | `graphmind map` |
+| What a file uses / what depends on it | `gm_deps` / `gm_impact` | `graphmind deps <file>` / `graphmind impact <file>` |
+| Who handles a domain event (e.g. `order_created`) | `gm_listeners` | `graphmind listeners <event>` |
+| How a function is reached, from its entry points | `gm_who_calls_chain` | `graphmind who-calls <name>` |
+| Blast radius, before changing a function | `gm_fn_impact` | `graphmind fn-impact <name>` |
+| Impact of the current diff, before a commit or PR | `gm_diff_impact` | `graphmind diff-impact` |
+| Dead code, import cycles, look-alike code (refactoring) | `gm_dead_code`, `gm_cycles`, `gm_similar` | `graphmind dead-code`, `graphmind cycles`, `graphmind similar <name>` |
+| A symbol in another registered project | `gm_cross_query` | `graphmind cross query <name>` |
+| A past decision or convention | `gm_memory_search` | `graphmind memory search "<query>"` |
 
-Grep stays right for string literals, config values, env vars, logs and non-code files. In a registered project, a grep for a code symbol is refused by the graphmind hook; if graphmind can't answer, re-run it with `# graphmind-tried` appended (Grep tool: `|graphmind-tried` appended to the pattern).
+Grep stays right for string literals, config values, env vars, logs and non-code files. A grep for a code symbol is refused by the graphmind hook; if graphmind can't answer, re-run it with `# graphmind-tried` appended (Grep tool: `|graphmind-tried` appended to the pattern).
 
-When you delegate code work to a sub-agent, tell it to use these tools. In another git worktree, pass `project=<absolute path of the worktree>`.
+graphmind's git hooks rebuild the graph after each commit, merge and checkout: code changed in this session and not yet committed is not in it. Read that code directly, or run `graphmind build` after a large change.
 
-Outside a registered project (`graphmind which` prints nothing and exits with code 1), use `gm_list_projects` and pass `project=<slug>` for questions about a registered project. For the current folder when it is not registered, use your normal tools (and suggest `graphmind init` to index it). The user can also type `/gm <query>`.
+When you delegate code work to a sub-agent, tell it to use these tools. In another git worktree, pass `project=<absolute path of the worktree>`. Outside a registered project, use `gm_list_projects` and pass `project=<slug>` for questions about a registered project; for an unregistered folder, use your normal tools (and suggest `graphmind init`). The user can also type `/gm <query>`.
 
-**Memory**: when a durable decision, convention or bug emerges, save it with `gm_memory_add` (type decision, convention, pattern or bug), project-scoped by default, `global=true` for cross-project or personal facts. When the user corrects a decision, update its fact (`gm_memory_update`) instead of adding another. `priority` only for the few facts every session needs. Skip task progress and anything derivable from code or git."#;
+**Memory**: when a durable decision, convention or bug emerges, save it with `gm_memory_add` (type decision, convention, pattern or bug), project-scoped by default: outside a registered project, pass `project=<slug>` when the fact is about one, `global=true` only for cross-project or personal facts. When the user corrects a decision, update its fact (`gm_memory_update`) instead of adding another. `priority` only for the few facts every session needs. Skip task progress and anything derivable from code or git."#;
 
 fn gm_block() -> String {
     let version = env!("CARGO_PKG_VERSION");
@@ -212,16 +218,54 @@ mod tests {
         assert!(!gm_block_edited(&gm_block_marked()));
     }
 
+    /// The 0.3.16 block, frozen like 0.3.15's: the fingerprint is the one 0.3.16 recorded in an
+    /// installed ~/.claude/CLAUDE.md (`<!-- GM:HASH:3743442127dcc384 -->`).
+    const BLOCK_0_3_16: &str = include_str!("fixtures/gm_block_0.3.16.md");
+    const BLOCK_0_3_16_FINGERPRINT: &str = "3743442127dcc384";
+
+    #[test]
+    fn an_installed_0_3_16_block_is_replaced_unless_edited() {
+        let installed = format!(
+            "<!-- GM:START -->\n<!-- GM:HASH:{BLOCK_0_3_16_FINGERPRINT} -->\n<!-- GM:VERSION:0.3.16 -->\n\n{BLOCK_0_3_16}\n\n<!-- GM:END -->"
+        );
+        assert_eq!(gm_fingerprint(&gm_block_body(&installed)), BLOCK_0_3_16_FINGERPRINT);
+        assert!(!gm_block_edited(&installed), "an unedited 0.3.16 block is replaced");
+        assert!(gm_block_edited(&installed.replace("FIRST", "first")), "an edited one is kept");
+        assert_ne!(gm_block_body(&installed), gm_block_body(&gm_block()), "the current text differs from 0.3.16");
+    }
+
     /// The block routes code exploration to the MCP tools, not the `/gm` skill, and keeps
     /// priority for the few facts every session needs.
     #[test]
     fn the_block_routes_to_mcp_tools() {
         let block = gm_block();
-        for tool in ["gm_search", "gm_fn", "gm_outline", "gm_fn_impact", "gm_diff_impact"] {
+        for tool in ["gm_search", "gm_fn", "gm_outline", "gm_fn_impact", "gm_diff_impact", "gm_listeners", "gm_deps", "gm_map"] {
             assert!(block.contains(tool), "{tool}");
         }
         assert!(!block.contains("Skill(skill"));
         assert!(!block.contains("MUST"));
         assert!(block.contains("only for the few facts every session needs"));
+    }
+
+    /// Every `gm_*` name the block gives is a tool the MCP server defines, so a renamed or removed
+    /// tool can't leave agents calling something that doesn't exist.
+    #[test]
+    fn every_tool_the_block_names_exists() {
+        const SERVER: &str = include_str!("../../../../graphmind-mcp/src/server.rs");
+        let block = gm_block();
+        let mut named = 0;
+        for (i, _) in block.match_indices("`gm_") {
+            let name: String = block[i + 1..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+            assert!(SERVER.contains(&format!("make_tool(\"{name}\"")), "the block names {name}, which the MCP server doesn't define");
+            named += 1;
+        }
+        assert!(named >= 15, "{named} tools named");
+    }
+
+    /// The block stays short: it is read at the start of every session in every project.
+    #[test]
+    fn the_block_stays_short() {
+        let words = GM_INSTRUCTIONS.split_whitespace().count();
+        assert!(words <= 550, "{words} words");
     }
 }

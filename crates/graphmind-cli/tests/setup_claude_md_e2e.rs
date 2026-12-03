@@ -244,3 +244,34 @@ fn setup_claude_md_block_backup_created() {
         assert_eq!(backups_of(&claude_md), 1, "a .bak backup file should be created in ~/.claude/");
     });
 }
+
+/// Every `graphmind …` command the CLAUDE.md block gives as the CLI fallback is a real
+/// subcommand: `--help` succeeds for each.
+#[test]
+fn every_cli_command_the_block_names_exists() {
+    let env = common::CliTestEnv::new();
+    // The source of the current block: GM_INSTRUCTIONS is the only place it writes `graphmind …`.
+    let src = include_str!("../src/commands/setup/claude_md.rs");
+    let block = &src[src.find("pub(crate) const GM_INSTRUCTIONS").unwrap()..src.find("fn gm_block()").unwrap()];
+    let mut seen = std::collections::BTreeSet::new();
+    for (i, _) in block.match_indices("`graphmind ") {
+        let cmd = &block[i + 1..];
+        let cmd = &cmd[..cmd.find('`').unwrap()];
+        let words: Vec<&str> = cmd
+            .split_whitespace()
+            .skip(1)
+            .take_while(|w| !w.starts_with('<') && !w.starts_with('"') && !w.starts_with('-'))
+            .collect();
+        if words.is_empty() || words == ["which"] {
+            continue;
+        }
+        seen.insert(words.join(" "));
+    }
+    assert!(seen.len() >= 15, "{seen:?}");
+    for sub in &seen {
+        let mut args: Vec<&str> = sub.split(' ').collect();
+        args.push("--help");
+        let out = env.run(&args);
+        assert!(out.status.success(), "`graphmind {sub}` is not a command: {}", String::from_utf8_lossy(&out.stderr));
+    }
+}
