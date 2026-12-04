@@ -36,7 +36,7 @@ pub fn tool_defs() -> Vec<Tool> {
                 "symbol": { "type": "string", "description": "Symbol name to find" },
                 "file": { "type": "string", "description": "Filter by file path to disambiguate common symbol names" },
                 "kind": { "type": "string", "description": "Filter by symbol kind: Function, Method, Class, Interface, Type" },
-                "project": { "type": "string", "description": "Project slug or absolute checkout path (optional — defaults to this server's project, then every registered project when the symbol isn't there)" },
+                "project": { "type": "string", "description": "Project slug or absolute checkout path (optional — defaults to this server's project; \"*\" for every registered project)" },
                 "limit": { "type": "integer", "description": "Max callers/callees to return (default 50)" },
                 "offset": { "type": "integer", "description": "Skip N callers/callees for pagination (default 0)" }
             },
@@ -48,7 +48,7 @@ pub fn tool_defs() -> Vec<Tool> {
                 "symbol": { "type": "string", "description": "Function name" },
                 "file": { "type": "string", "description": "Filter by file path to disambiguate common symbol names" },
                 "kind": { "type": "string", "description": "Filter by symbol kind: Function, Method, Class, Interface, Type" },
-                "project": { "type": "string", "description": "Project slug or absolute checkout path (optional — defaults to this server's project, then every registered project when the symbol isn't there)" },
+                "project": { "type": "string", "description": "Project slug or absolute checkout path (optional — defaults to this server's project; \"*\" for every registered project)" },
                 "limit": { "type": "integer", "description": "Max callers/callees to return (default 50)" },
                 "offset": { "type": "integer", "description": "Skip N callers/callees for pagination (default 0)" }
             },
@@ -207,7 +207,7 @@ pub fn tool_defs() -> Vec<Tool> {
                 "kind": { "type": "string", "description": "Filter by symbol kind: function, class, method, interface, type" },
                 "include_content": { "type": "boolean", "description": "Include full source code in results (default false)" },
                 "code_only": { "type": "boolean", "description": "Only source-code symbols: skip markdown, yaml, toml and html files (default false)" },
-                "project": { "type": "string", "description": "Project slug or absolute checkout path (optional — defaults to this server's project, then every registered project when it has no match; \"*\" for every registered project)" }
+                "project": { "type": "string", "description": "Project slug or absolute checkout path (optional — defaults to this server's project only; \"*\" for every registered project)" }
             },
             "required": ["query"]
         })),
@@ -215,7 +215,7 @@ pub fn tool_defs() -> Vec<Tool> {
             "type": "object",
             "properties": {
                 "event": { "type": "string", "description": "Event name (e.g. buy_order_created, order_created)" },
-                "project": { "type": "string", "description": "Project slug or absolute checkout path (optional — defaults to this server's project, then every registered project when it has no match; \"*\" for every registered project)" }
+                "project": { "type": "string", "description": "Project slug or absolute checkout path (optional — defaults to this server's project only; \"*\" for every registered project)" }
             },
             "required": ["event"]
         })),

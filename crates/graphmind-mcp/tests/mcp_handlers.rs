@@ -357,10 +357,11 @@ fn gm_fn_with_file_filter() {
 }
 
 #[test]
-fn gm_fn_no_project_falls_back() {
+fn gm_fn_star_searches_every_project() {
     let ctx = setup();
-    let resp = ctx.dispatch("gm_fn", json!({ "symbol": "createWallet" }));
+    let resp = ctx.dispatch("gm_fn", json!({ "symbol": "createWallet", "project": "*" }));
     assert!(!ctx.is_error(&resp), "unexpected error: {}", ctx.text(&resp));
+    assert!(ctx.text(&resp).contains("createWallet"), "{}", ctx.text(&resp));
 }
 
 #[test]

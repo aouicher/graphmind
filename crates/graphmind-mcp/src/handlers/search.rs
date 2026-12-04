@@ -1,3 +1,6 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use graphmind_db::queries::GraphQueries;
 use graphmind_db::schema::init_database;
 use serde_json::{json, Value};
@@ -12,8 +15,8 @@ enum Scope {
     One(String),
     /// `project="*"`: every registered project.
     All,
-    /// No `project`: the project of this server's working directory, then every project when
-    /// it has no match. Outside any registered project: every project.
+    /// No `project`: the project of this server's working directory, and no other. Outside any
+    /// registered project (or its worktrees) that is an error, never every project.
     Current,
 }
 
@@ -116,6 +119,9 @@ pub(crate) fn handle_search(args: &Value) -> Value {
 
     // Load embedding engine if configured
     let embed_engine = load_embed_engine();
+    // A query is embedded once per call, not once per project: with a remote model (Voyage,
+    // OpenAI) each embedding is a network round trip, and `project="*"` searches dozens of projects.
+    let query_vectors: RefCell<HashMap<String, Option<Vec<f32>>>> = RefCell::new(HashMap::new());
 
     let search_one = |slug: &str| -> Vec<Value> {
         let db_path = graphmind_config::paths::graph_db_path(slug);
@@ -141,7 +147,13 @@ pub(crate) fn handle_search(args: &Value) -> Value {
                 let semantic_results = graphmind_embeddings::search::semantic_search_excluding(
                     &emb_db_path,
                     raw_query,
-                    &|text| engine.embed_query(text).ok(),
+                    &|text| {
+                        query_vectors
+                            .borrow_mut()
+                            .entry(text.to_string())
+                            .or_insert_with(|| engine.embed_query(text).ok())
+                            .clone()
+                    },
                     limit as usize,
                     kind_filter,
                     &gq.files_in_languages(exclude_languages),
@@ -202,20 +214,14 @@ pub(crate) fn handle_search(args: &Value) -> Value {
             Ok(current) => {
                 let here = search_projects(std::slice::from_ref(&current.slug), limit_total, search_one);
                 if here.is_empty() {
-                    let others: Vec<String> = all_project_slugs().into_iter().filter(|s| *s != current.slug).collect();
-                    let there = search_projects(&others, limit_total, search_one);
-                    if !there.is_empty() {
-                        note = format!("(no match in {}: results from other registered projects)\n", current.slug);
-                    }
-                    there
-                } else {
-                    here
+                    note = format!("(no match in {}: project=\"*\" searches every registered project)\n", current.slug);
                 }
+                here
             }
-            Err(_) => search_projects(&all_project_slugs(), limit_total, search_one),
+            Err(e) => return err_text(&e),
         },
     };
-    let several_projects = found.len() > 1 || !note.is_empty();
+    let several_projects = found.len() > 1;
     let all_results: Vec<Value> = found
         .into_iter()
         .map(|(slug, symbols)| json!({ "project": slug, "symbols": symbols }))
@@ -356,27 +362,15 @@ pub(crate) fn handle_listeners(args: &Value) -> Value {
         Ok(s) => s,
         Err(e) => return e,
     };
-    // Without `project`: this server's project, then every project if it has no listener.
-    let current = match scope {
-        Scope::Current => resolve_project(None).ok().map(|p| p.slug),
-        _ => None,
-    };
     let slugs = match scope {
         Scope::One(slug) => vec![slug],
         Scope::All => all_project_slugs(),
-        Scope::Current => match &current {
-            Some(slug) => vec![slug.clone()],
-            None => all_project_slugs(),
+        Scope::Current => match resolve_project(None) {
+            Ok(current) => vec![current.slug],
+            Err(e) => return err_text(&e),
         },
     };
     let all_results = listeners_in(&slugs, event);
-    let all_results = match (&current, all_results.is_empty()) {
-        (Some(here), true) => {
-            let others: Vec<String> = all_project_slugs().into_iter().filter(|s| s != here).collect();
-            listeners_in(&others, event)
-        }
-        _ => all_results,
-    };
     format_listeners(event, &all_results)
 }
 
