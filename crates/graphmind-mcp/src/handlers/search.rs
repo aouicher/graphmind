@@ -3,8 +3,81 @@ use graphmind_db::schema::init_database;
 use serde_json::{json, Value};
 
 use crate::formatting::{compact_edge_line, compact_symbol_line, err_text, json_text, text_content};
-use crate::graph_helpers::{all_project_slugs, compact_edges, explicit_project};
+use crate::graph_helpers::{all_project_slugs, compact_edges, explicit_project, resolve_project};
 use crate::search_helpers::{fuse_fts_and_semantic, load_embed_engine, FusedResult};
+
+/// Which projects a search covers.
+enum Scope {
+    /// `project` names one: only that one.
+    One(String),
+    /// `project="*"`: every registered project.
+    All,
+    /// No `project`: the project of this server's working directory, then every project when
+    /// it has no match. Outside any registered project: every project.
+    Current,
+}
+
+fn scope(args: &Value) -> Result<Scope, Value> {
+    if args.get("project").and_then(Value::as_str) == Some("*") {
+        return Ok(Scope::All);
+    }
+    Ok(match explicit_project(args)? {
+        Some(slug) => Scope::One(slug),
+        None => Scope::Current,
+    })
+}
+
+/// Generated code (GraphQL/OpenAPI/protobuf output, bundles): its type names match almost any
+/// query and would push the code people wrote out of a limited result list.
+pub(crate) fn is_generated(file: &str) -> bool {
+    let lower = file.to_ascii_lowercase();
+    let name = lower.rsplit('/').next().unwrap_or(&lower);
+    name.starts_with("generated.")
+        || name.contains(".generated.")
+        || name.contains("_generated.")
+        || name.ends_with(".pb.go")
+        || name.ends_with("_pb2.py")
+        || name.ends_with(".min.js")
+        || lower.contains("/__generated__/")
+        || lower.contains("/generated/")
+}
+
+/// Runs `search` on each project in `slugs` and keeps `limit` results in all: each project's
+/// own ranking with generated code last, interleaved across projects rank by rank so that
+/// one large project can't fill the list.
+fn search_projects(slugs: &[String], limit: usize, search: impl Fn(&str) -> Vec<Value>) -> Vec<(String, Vec<Value>)> {
+    let mut per_project: Vec<(String, Vec<Value>)> = Vec::new();
+    for slug in slugs {
+        let mut hits = search(slug);
+        if hits.is_empty() {
+            continue;
+        }
+        // Stable: keeps the ranking inside each group.
+        hits.sort_by_key(|h| is_generated(h.get("file").and_then(Value::as_str).unwrap_or("")));
+        per_project.push((slug.clone(), hits));
+    }
+    let mut kept: Vec<(String, Vec<Value>)> = per_project.iter().map(|(s, _)| (s.clone(), Vec::new())).collect();
+    let mut total = 0;
+    let mut rank = 0;
+    while total < limit {
+        let mut any = false;
+        for (i, (_, hits)) in per_project.iter().enumerate() {
+            if let Some(h) = hits.get(rank) {
+                any = true;
+                if total < limit {
+                    kept[i].1.push(h.clone());
+                    total += 1;
+                }
+            }
+        }
+        if !any {
+            break;
+        }
+        rank += 1;
+    }
+    kept.retain(|(_, hits)| !hits.is_empty());
+    kept
+}
 
 pub(crate) fn handle_search(args: &Value) -> Value {
     let raw_query = match args.get("query").and_then(|v| v.as_str()) {
@@ -34,32 +107,25 @@ pub(crate) fn handle_search(args: &Value) -> Value {
         .get("format")
         .and_then(|v| v.as_str())
         .unwrap_or("compact");
-    let project_slug = match explicit_project(args) {
-        Ok(p) => p,
+    let scope = match scope(args) {
+        Ok(s) => s,
         Err(e) => return e,
     };
     let code_only = args.get("code_only").and_then(|v| v.as_bool()).unwrap_or(false);
     let exclude_languages: &[&str] = if code_only { graphmind_db::builder::DOC_LANGUAGES } else { &[] };
 
-    let slugs = match project_slug {
-        Some(slug) => vec![slug],
-        None => all_project_slugs(),
-    };
-
     // Load embedding engine if configured
     let embed_engine = load_embed_engine();
 
-    let mut all_results: Vec<Value> = Vec::new();
-
-    for slug in &slugs {
+    let search_one = |slug: &str| -> Vec<Value> {
         let db_path = graphmind_config::paths::graph_db_path(slug);
         if !db_path.exists() {
-            continue;
+            return Vec::new();
         }
         let db_path_str = db_path.to_string_lossy().to_string();
         let conn = match init_database(&db_path_str) {
             Ok(c) => c,
-            Err(_) => continue,
+            Err(_) => return Vec::new(),
         };
         let gq = GraphQueries::new(&conn);
         let fts_results: Vec<_> = gq
@@ -96,42 +162,64 @@ pub(crate) fn handle_search(args: &Value) -> Value {
                 .collect()
         };
 
-        if !merged.is_empty() {
-            let compact: Vec<Value> = merged
-                .iter()
-                .map(|r| {
-                    let mut entry = json!({
-                        "name": r.name,
-                        "kind": r.kind,
-                        "file": r.file,
-                        "line_start": r.line_start,
-                        "score": r.score,
-                    });
-                    let obj = entry.as_object_mut().unwrap();
-                    if let Some(ref sig) = r.signature {
-                        if !sig.is_empty() {
-                            obj.insert("signature".into(), json!(sig));
-                        }
+        merged
+            .iter()
+            .map(|r| {
+                let mut entry = json!({
+                    "name": r.name,
+                    "kind": r.kind,
+                    "file": r.file,
+                    "line_start": r.line_start,
+                    "score": r.score,
+                });
+                let obj = entry.as_object_mut().unwrap();
+                if let Some(ref sig) = r.signature {
+                    if !sig.is_empty() {
+                        obj.insert("signature".into(), json!(sig));
                     }
-                    if let Some(ref snippet) = r.snippet {
-                        if !snippet.is_empty() {
-                            obj.insert("snippet".into(), json!(snippet));
-                        }
+                }
+                if let Some(ref snippet) = r.snippet {
+                    if !snippet.is_empty() {
+                        obj.insert("snippet".into(), json!(snippet));
                     }
-                    if include_content {
-                        if let Some(ref content) = r.content {
-                            obj.insert("content".into(), json!(content));
-                        }
+                }
+                if include_content {
+                    if let Some(ref content) = r.content {
+                        obj.insert("content".into(), json!(content));
                     }
-                    entry
-                })
-                .collect();
-            all_results.push(json!({
-                "project": slug,
-                "symbols": compact
-            }));
-        }
-    }
+                }
+                entry
+            })
+            .collect()
+    };
+
+    let limit_total = limit.max(1) as usize;
+    let mut note = String::new();
+    let found = match scope {
+        Scope::One(slug) => search_projects(&[slug], limit_total, search_one),
+        Scope::All => search_projects(&all_project_slugs(), limit_total, search_one),
+        Scope::Current => match resolve_project(None) {
+            Ok(current) => {
+                let here = search_projects(std::slice::from_ref(&current.slug), limit_total, search_one);
+                if here.is_empty() {
+                    let others: Vec<String> = all_project_slugs().into_iter().filter(|s| *s != current.slug).collect();
+                    let there = search_projects(&others, limit_total, search_one);
+                    if !there.is_empty() {
+                        note = format!("(no match in {}: results from other registered projects)\n", current.slug);
+                    }
+                    there
+                } else {
+                    here
+                }
+            }
+            Err(_) => search_projects(&all_project_slugs(), limit_total, search_one),
+        },
+    };
+    let several_projects = found.len() > 1 || !note.is_empty();
+    let all_results: Vec<Value> = found
+        .into_iter()
+        .map(|(slug, symbols)| json!({ "project": slug, "symbols": symbols }))
+        .collect();
 
     let total_count: usize = all_results
         .iter()
@@ -165,8 +253,8 @@ pub(crate) fn handle_search(args: &Value) -> Value {
 
                             if format == "compact" {
                                 let mut lines = vec![format!(
-                                    ">> 1 result for \"{}\" (auto-expanded):\n",
-                                    raw_query
+                                    ">> 1 result for \"{}\" (auto-expanded):\n{}",
+                                    raw_query, note
                                 )];
                                 lines.push(compact_symbol_line(sym));
                                 if !compact_callers.is_empty() {
@@ -226,17 +314,25 @@ pub(crate) fn handle_search(args: &Value) -> Value {
 
     if format == "compact" {
         let mut lines = vec![format!(
-            ">> {} result(s) for \"{}\":\n",
-            total_count, raw_query
+            ">> {} result(s) for \"{}\":\n{}",
+            total_count, raw_query, note
         )];
         for r in &all_results {
+            if several_projects {
+                lines.push(format!("[{}]", r.get("project").and_then(|v| v.as_str()).unwrap_or("?")));
+            }
             if let Some(symbols) = r.get("symbols").and_then(|v| v.as_array()) {
                 for s in symbols {
                     lines.push(compact_symbol_line(s));
                 }
             }
         }
-        if total_count > 1 {
+        if total_count >= limit_total {
+            lines.push(format!(
+                "\n(first {} matches — narrow with file=, kind= or a more specific query; limit= for more)",
+                total_count
+            ));
+        } else if total_count > 1 {
             lines.push(format!(
                 "\n({} matches — specify file= to narrow)",
                 total_count
@@ -256,19 +352,38 @@ pub(crate) fn handle_listeners(args: &Value) -> Value {
         Some(e) => e,
         None => return err_text("Missing required parameter: event"),
     };
-    let project_slug = match explicit_project(args) {
-        Ok(p) => p,
+    let scope = match scope(args) {
+        Ok(s) => s,
         Err(e) => return e,
     };
-
-    let slugs = match project_slug {
-        Some(slug) => vec![slug],
-        None => all_project_slugs(),
+    // Without `project`: this server's project, then every project if it has no listener.
+    let current = match scope {
+        Scope::Current => resolve_project(None).ok().map(|p| p.slug),
+        _ => None,
     };
+    let slugs = match scope {
+        Scope::One(slug) => vec![slug],
+        Scope::All => all_project_slugs(),
+        Scope::Current => match &current {
+            Some(slug) => vec![slug.clone()],
+            None => all_project_slugs(),
+        },
+    };
+    let all_results = listeners_in(&slugs, event);
+    let all_results = match (&current, all_results.is_empty()) {
+        (Some(here), true) => {
+            let others: Vec<String> = all_project_slugs().into_iter().filter(|s| s != here).collect();
+            listeners_in(&others, event)
+        }
+        _ => all_results,
+    };
+    format_listeners(event, &all_results)
+}
 
+fn listeners_in(slugs: &[String], event: &str) -> Vec<Value> {
     let mut all_results: Vec<Value> = Vec::new();
 
-    for slug in &slugs {
+    for slug in slugs {
         let db_path = graphmind_config::paths::graph_db_path(slug);
         if !db_path.exists() {
             continue;
@@ -317,8 +432,12 @@ pub(crate) fn handle_listeners(args: &Value) -> Value {
         }
     }
 
+    all_results
+}
+
+fn format_listeners(event: &str, all_results: &[Value]) -> Value {
     let mut lines = vec![format!(">> Listeners for \"{}\":\n", event)];
-    for r in &all_results {
+    for r in all_results {
         let proj = r.get("project").and_then(|v| v.as_str()).unwrap_or("?");
         if let Some(listeners) = r.get("listeners").and_then(|v| v.as_array()) {
             for l in listeners {
@@ -341,4 +460,39 @@ pub(crate) fn handle_listeners(args: &Value) -> Value {
         lines.push("  (none found)".to_string());
     }
     text_content(&lines.join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generated_files() {
+        for f in ["src/graphql/generated.ts", "app/__generated__/types.ts", "api/user.pb.go", "x/user_pb2.py", "schema.generated.ts", "lib/generated/client.rb", "dist/app.min.js"] {
+            assert!(is_generated(f), "{f}");
+        }
+        for f in ["src/services/funding.ts", "app/models/generator.rb", "src/generate_report.py"] {
+            assert!(!is_generated(f), "{f}");
+        }
+    }
+
+    /// The limit covers the whole answer, projects take turns rank by rank, and generated code
+    /// comes after the rest inside each project.
+    #[test]
+    fn search_projects_interleaves_and_limits() {
+        let hit = |file: &str| json!({ "file": file });
+        let found = search_projects(&["a".into(), "b".into(), "c".into()], 4, |slug| match slug {
+            "a" => vec![hit("a/generated.ts"), hit("a/one.ts"), hit("a/two.ts")],
+            "b" => vec![hit("b/one.ts")],
+            _ => vec![],
+        });
+        let files: Vec<(String, Vec<&str>)> = found
+            .iter()
+            .map(|(s, hits)| (s.clone(), hits.iter().map(|h| h["file"].as_str().unwrap()).collect()))
+            .collect();
+        assert_eq!(files, vec![("a".to_string(), vec!["a/one.ts", "a/two.ts", "a/generated.ts"]), ("b".to_string(), vec!["b/one.ts"])]);
+        let two = search_projects(&["a".into(), "b".into()], 2, |slug| vec![hit(&format!("{slug}/x.ts")), hit(&format!("{slug}/y.ts"))]);
+        assert_eq!(two.iter().map(|(_, h)| h.len()).sum::<usize>(), 2);
+        assert_eq!(two.len(), 2, "each project gets its best hit before anyone gets a second");
+    }
 }

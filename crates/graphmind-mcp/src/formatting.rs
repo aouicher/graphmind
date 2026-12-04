@@ -72,12 +72,23 @@ pub(crate) fn err_text(msg: &str) -> Value {
     })
 }
 
+/// A signature on one line, cut to `max` characters: multi-line signatures (object parameters,
+/// long generics) made one search hit take ten lines.
+pub(crate) fn one_line(sig: &str, max: usize) -> String {
+    let flat = sig.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= max {
+        return flat;
+    }
+    let cut: String = flat.chars().take(max.saturating_sub(1)).collect();
+    format!("{}…", cut.trim_end())
+}
+
 pub(crate) fn compact_symbol_line(s: &Value) -> String {
     let name = s.get("name").and_then(|v| v.as_str()).unwrap_or("?");
     let kind = s.get("kind").and_then(|v| v.as_str()).unwrap_or("?");
     let file = s.get("file").and_then(|v| v.as_str()).unwrap_or("?");
     let line = s.get("line_start").and_then(|v| v.as_i64()).unwrap_or(0);
-    let sig = s.get("signature").and_then(|v| v.as_str()).unwrap_or("");
+    let sig = one_line(s.get("signature").and_then(|v| v.as_str()).unwrap_or(""), 120);
     if sig.is_empty() {
         format!("  {name} [{kind}] {file}:{line}")
     } else {
@@ -90,7 +101,7 @@ pub(crate) fn compact_edge_line(e: &Value) -> String {
     let kind = e.get("kind").and_then(|v| v.as_str()).unwrap_or("?");
     let file = e.get("file").and_then(|v| v.as_str()).unwrap_or("?");
     let line = e.get("line_start").and_then(|v| v.as_i64()).unwrap_or(0);
-    let sig = e.get("signature").and_then(|v| v.as_str()).unwrap_or("");
+    let sig = one_line(e.get("signature").and_then(|v| v.as_str()).unwrap_or(""), 120);
     if sig.is_empty() {
         format!("  {name} [{kind}] {file}:{line}")
     } else {
@@ -121,5 +132,20 @@ mod tests {
         let out = truncate_response(&json!({ "a": format!("x{long}") }));
         assert!(text(&out).contains("Response truncated"));
         assert!(text(&out).len() < MAX_RESPONSE_BYTES + 100);
+    }
+}
+
+#[cfg(test)]
+mod one_line_tests {
+    use super::one_line;
+
+    #[test]
+    fn signatures_take_one_line() {
+        assert_eq!(one_line("(\n  amount: number,\n  currency: string\n): string", 120), "( amount: number, currency: string ): string");
+        let long = "x".repeat(200);
+        let cut = one_line(&long, 120);
+        assert_eq!(cut.chars().count(), 120);
+        assert!(cut.ends_with('…'));
+        assert_eq!(one_line("", 120), "");
     }
 }
