@@ -49,34 +49,50 @@ pub(crate) fn resolve_project(explicit: Option<&str>) -> Result<ProjectConfig, S
 /// resolves to a registered project (an unregistered worktree resolves to its repo), else the
 /// client's roots, else the server's working directory. The roots list can carry extra
 /// directories the user added and its order is not stable, so when several roots resolve to
-/// different projects and no `CLAUDE_PROJECT_DIR` settles it, the call is ambiguous: the error
-/// lists the candidates instead of taking the first.
+/// different projects the call is ambiguous and fails with the candidates, without falling
+/// back to the working directory.
 fn default_project() -> Result<ProjectConfig, String> {
     let env_slug = std::env::var("CLAUDE_PROJECT_DIR").ok().and_then(|dir| graphmind_config::resolve_path(&dir));
-    let slug = match env_slug {
-        Some(slug) => Some(slug),
-        None => root_project(crate::roots::client_roots().iter().filter_map(|dir| graphmind_config::resolve_path(dir)))?
-            .or_else(|| graphmind_config::try_resolve_project_slug(&[None]).ok().flatten()),
-    };
-    slug.and_then(|slug| graphmind_config::Registry::get(&slug)).ok_or_else(no_project_message)
-}
-
-/// The one project the roots' slugs name (in order, deduplicated): `Ok(None)` for none, and the
-/// ambiguity error listing the candidates for several.
-fn root_project(slugs: impl Iterator<Item = String>) -> Result<Option<String>, String> {
-    let mut distinct: Vec<String> = Vec::new();
-    for slug in slugs {
-        if !distinct.contains(&slug) {
-            distinct.push(slug);
+    if let Some(slug) = env_slug {
+        return registered(&slug);
+    }
+    match root_project() {
+        Ok(Some(slug)) => return registered(&slug),
+        Ok(None) => {}
+        Err(candidates) => {
+            return Err(format!(
+                "The client's roots name several projects ({}) and CLAUDE_PROJECT_DIR is unset or not a registered project. Pass project=<absolute path of the checkout you are working in, or a slug>.",
+                candidates.join(", ")
+            ))
         }
     }
-    if distinct.len() > 1 {
-        return Err(format!(
-            "The client's roots name several projects ({}) and CLAUDE_PROJECT_DIR does not pick one. Pass project=<absolute path of the checkout you are working in, or a slug>.",
-            distinct.join(", ")
-        ));
+    match graphmind_config::try_resolve_project_slug(&[None]).ok().flatten() {
+        Some(slug) => registered(&slug),
+        None => Err(no_project_message()),
     }
-    Ok(distinct.pop())
+}
+
+fn registered(slug: &str) -> Result<ProjectConfig, String> {
+    graphmind_config::Registry::get(slug).ok_or_else(no_project_message)
+}
+
+/// The project the client's roots name. Roots that are registered are compared by repo (a
+/// worktree and its primary are one candidate); several repos give the sorted candidates as
+/// `Err`. With none registered, the first root that is a worktree of a registered repo is
+/// linked (only that one: linking registers and seeds a project).
+fn root_project() -> Result<Option<String>, Vec<String>> {
+    let roots = crate::roots::client_roots();
+    let registered: Vec<_> = roots.iter().filter_map(|dir| graphmind_config::Registry::find_by_path(dir)).collect();
+    let mut families: Vec<String> = registered.iter().map(|p| p.primary.clone().unwrap_or_else(|| p.slug.clone())).collect();
+    families.sort();
+    families.dedup();
+    if families.len() > 1 {
+        return Err(families);
+    }
+    match registered.into_iter().next() {
+        Some(project) => Ok(Some(project.slug)),
+        None => Ok(roots.iter().find_map(|dir| graphmind_config::resolve_path(dir))),
+    }
 }
 
 /// The registered project the `project` argument names (a slug or a directory path),
@@ -98,7 +114,7 @@ pub(crate) fn no_project_message() -> String {
     slugs.sort();
     let cwd = std::env::current_dir().map_or_else(|_| "unknown".to_string(), |d| d.display().to_string());
     format!(
-        "No project matches the client's roots, CLAUDE_PROJECT_DIR or this server's working directory ({cwd}). Pass project=<absolute path of the checkout you are working in, or a slug>. Registered: {}",
+        "No project matches CLAUDE_PROJECT_DIR, the client's roots or this server's working directory ({cwd}). Pass project=<absolute path of the checkout you are working in, or a slug>. Registered: {}",
         slugs.join(", ")
     )
 }

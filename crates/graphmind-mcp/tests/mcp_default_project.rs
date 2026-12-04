@@ -1,5 +1,5 @@
-//! The project of a call without `project`: `CLAUDE_PROJECT_DIR`, then the client's roots (an error
-//! when they name several projects), then the server's working directory; and an actionable error when none of them is a registered project.
+//! The project of a call without `project`: `CLAUDE_PROJECT_DIR`, then the client's roots (an
+//! error when they name several projects), then the server's working directory; and an actionable error when none of them is a registered project.
 
 use graphmind_mcp::handlers::dispatch_tool;
 use graphmind_mcp::server::GraphmindServer;
@@ -131,7 +131,7 @@ fn roots_naming_several_projects_without_the_env_are_ambiguous() {
         let resp = context(json!({}));
         assert!(resp["isError"].as_bool().unwrap_or(false), "{resp}");
         let msg = text(&resp);
-        assert!(msg.contains("beta, alpha") && msg.contains("project=<absolute path"), "{msg}");
+        assert!(msg.contains("alpha, beta") && msg.contains("project=<absolute path"), "{msg}");
         assert_eq!(project_of(&context(json!({ "project": "alpha" }))).as_deref(), Some("alpha"));
     });
 }
@@ -229,5 +229,21 @@ fn the_server_asks_a_roots_client_for_its_roots() {
             assert!(body.contains("\"project\": \"beta\""), "{body}");
             server.abort();
         });
+    });
+}
+
+#[test]
+fn a_registered_root_and_its_unregistered_worktree_are_not_ambiguous_and_are_not_linked() {
+    with_env(|env| {
+        std::fs::write(env.alpha.join("a.ts"), "export const a = 1;\n").unwrap();
+        git(&env.alpha, &["init", "-q"]);
+        git(&env.alpha, &["add", "."]);
+        git(&env.alpha, &["commit", "-q", "-m", "init"]);
+        let worktree = env.alpha.join(".claude/worktrees/wt");
+        git(&env.alpha, &["worktree", "add", "-q", worktree.to_str().unwrap()]);
+        roots(&[&env.alpha, &worktree]);
+        assert_eq!(project_of(&context(json!({}))).as_deref(), Some("alpha"));
+        let config = std::fs::read_to_string(std::path::Path::new(&std::env::var("HOME").unwrap()).join(".graphmind/config.json")).unwrap();
+        assert!(!config.contains("worktrees"), "the worktree must not be registered: {config}");
     });
 }
