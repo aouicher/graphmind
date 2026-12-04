@@ -1,5 +1,5 @@
-//! The project of a call without `project`: the client's roots, then `CLAUDE_PROJECT_DIR`, then the
-//! server's working directory; and an actionable error when none of them is a registered project.
+//! The project of a call without `project`: `CLAUDE_PROJECT_DIR`, then the client's roots (an error
+//! when they name several projects), then the server's working directory; and an actionable error when none of them is a registered project.
 
 use graphmind_mcp::handlers::dispatch_tool;
 use graphmind_mcp::server::GraphmindServer;
@@ -96,12 +96,43 @@ fn claude_project_dir_beats_the_working_directory() {
 }
 
 #[test]
-fn client_roots_beat_claude_project_dir_and_unmatched_roots_are_skipped() {
+fn claude_project_dir_beats_client_roots() {
     with_env(|env| {
-        std::env::set_current_dir(&env.alpha).unwrap();
+        std::env::set_current_dir(&env.outside).unwrap();
         unsafe { std::env::set_var("CLAUDE_PROJECT_DIR", &env.alpha) };
+        roots(&[&env.beta, &env.alpha]);
+        assert_eq!(project_of(&context(json!({}))).as_deref(), Some("alpha"));
+    });
+}
+
+#[test]
+fn an_unresolvable_claude_project_dir_falls_back_to_the_roots() {
+    with_env(|env| {
+        unsafe { std::env::set_var("CLAUDE_PROJECT_DIR", &env.outside) };
         roots(&[&env.outside, &env.beta]);
         assert_eq!(project_of(&context(json!({}))).as_deref(), Some("beta"));
+    });
+}
+
+#[test]
+fn roots_naming_one_project_pick_it_and_unmatched_roots_are_skipped() {
+    with_env(|env| {
+        std::env::set_current_dir(&env.alpha).unwrap();
+        roots(&[&env.outside, &env.beta, &env.beta]);
+        assert_eq!(project_of(&context(json!({}))).as_deref(), Some("beta"));
+    });
+}
+
+#[test]
+fn roots_naming_several_projects_without_the_env_are_ambiguous() {
+    with_env(|env| {
+        std::env::set_current_dir(&env.alpha).unwrap();
+        roots(&[&env.beta, &env.alpha]);
+        let resp = context(json!({}));
+        assert!(resp["isError"].as_bool().unwrap_or(false), "{resp}");
+        let msg = text(&resp);
+        assert!(msg.contains("beta, alpha") && msg.contains("project=<absolute path"), "{msg}");
+        assert_eq!(project_of(&context(json!({ "project": "alpha" }))).as_deref(), Some("alpha"));
     });
 }
 

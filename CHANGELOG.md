@@ -5,6 +5,9 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ## [Unreleased]
 
+### Fixed
+- MCP: a call without `project` now answers for the session's own project: `CLAUDE_PROJECT_DIR` first (when it resolves to a registered project or a worktree of one), then the client's roots, then the working directory. Clients that list extra directories the user added no longer steer the default to another project through the order of their roots. When several roots name different projects and `CLAUDE_PROJECT_DIR` is unset or unresolvable, the call fails with an error listing the candidates instead of taking the first; pass `project=<absolute path or slug>`.
+
 ## [0.3.19] - 2026-12-04
 
 ### Fixed

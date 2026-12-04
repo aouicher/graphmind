@@ -45,20 +45,38 @@ pub(crate) fn resolve_project(explicit: Option<&str>) -> Result<ProjectConfig, S
         .ok_or_else(no_project_message)
 }
 
-/// The project of a call without `project`: the first of the client's roots, then
-/// `CLAUDE_PROJECT_DIR`, then the server's working directory that resolves to a
-/// registered project (an unregistered worktree resolves to its repo).
+/// The project of a call without `project`: the session's own `CLAUDE_PROJECT_DIR` when it
+/// resolves to a registered project (an unregistered worktree resolves to its repo), else the
+/// client's roots, else the server's working directory. The roots list can carry extra
+/// directories the user added and its order is not stable, so when several roots resolve to
+/// different projects and no `CLAUDE_PROJECT_DIR` settles it, the call is ambiguous: the error
+/// lists the candidates instead of taking the first.
 fn default_project() -> Result<ProjectConfig, String> {
-    let env_dir = std::env::var("CLAUDE_PROJECT_DIR").ok();
-    let from_dirs = crate::roots::client_roots()
-        .into_iter()
-        .chain(env_dir)
-        .find_map(|dir| graphmind_config::resolve_path(&dir));
-    let slug = match from_dirs {
+    let env_slug = std::env::var("CLAUDE_PROJECT_DIR").ok().and_then(|dir| graphmind_config::resolve_path(&dir));
+    let slug = match env_slug {
         Some(slug) => Some(slug),
-        None => graphmind_config::try_resolve_project_slug(&[None]).ok().flatten(),
+        None => root_project(crate::roots::client_roots().iter().filter_map(|dir| graphmind_config::resolve_path(dir)))?
+            .or_else(|| graphmind_config::try_resolve_project_slug(&[None]).ok().flatten()),
     };
     slug.and_then(|slug| graphmind_config::Registry::get(&slug)).ok_or_else(no_project_message)
+}
+
+/// The one project the roots' slugs name (in order, deduplicated): `Ok(None)` for none, and the
+/// ambiguity error listing the candidates for several.
+fn root_project(slugs: impl Iterator<Item = String>) -> Result<Option<String>, String> {
+    let mut distinct: Vec<String> = Vec::new();
+    for slug in slugs {
+        if !distinct.contains(&slug) {
+            distinct.push(slug);
+        }
+    }
+    if distinct.len() > 1 {
+        return Err(format!(
+            "The client's roots name several projects ({}) and CLAUDE_PROJECT_DIR does not pick one. Pass project=<absolute path of the checkout you are working in, or a slug>.",
+            distinct.join(", ")
+        ));
+    }
+    Ok(distinct.pop())
 }
 
 /// The registered project the `project` argument names (a slug or a directory path),
