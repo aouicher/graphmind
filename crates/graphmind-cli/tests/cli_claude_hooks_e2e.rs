@@ -202,28 +202,32 @@ fn search_hook_routes_code_searches() {
     let project = env.fixture_path();
     env.run_ok(&["install", "hook-claude"]);
     let bash = |c: &str| json!({"tool_name": "Bash", "tool_input": {"command": c}});
+    // Symbols of the fixture's graph: validateAddress, sanitizeInput, handleGetBalance (TS),
+    // create_wallet, persist_wallet (Rust), WalletService. fetchInBatches is in no graph.
     let cases = [
         (json!({"tool_name": "Grep", "tool_input": {"pattern": "x"}}), Remind),
-        (json!({"tool_name": "Grep", "tool_input": {"pattern": "buyOrderCreated"}}), Deny),
+        (json!({"tool_name": "Grep", "tool_input": {"pattern": "sanitizeInput"}}), Deny),
         (json!({"tool_name": "Grep", "tool_input": {"pattern": "api_key", "glob": "*.yml"}}), Remind),
         (json!({"tool_name": "Glob", "tool_input": {"pattern": "**/*.rs"}}), Remind),
-        (bash("rg fetchInBatches src"), Deny),
-        (bash("cd src && rg fetchInBatches"), Deny),
+        (bash("rg validateAddress src"), Deny),
+        (bash("cd src && rg validateAddress"), Deny),
         (bash("cd /tmp/graphmind-x && rg foo"), Remind),
-        (bash("test -d src || rg fetchUser"), Deny),
-        (bash("rg graphmind_config src"), Deny),
-        (bash("ugrep -r fetchInBatches ."), Deny),
-        (bash("rtk grep -rn 'def process_order' app/"), Deny),
-        (bash("grep -rn \"Payments::BankCard\" app"), Deny),
+        (bash("test -d src || rg handleGetBalance"), Deny),
+        (bash("rg create_wallet src"), Deny),
+        (bash("ugrep -r validateAddress ."), Deny),
+        (bash("rtk grep -rn 'fn persist_wallet' src/"), Deny),
+        (bash("grep -rn \"WalletService::create_wallet\" src"), Deny),
         (bash("grep -rn AWS_REGION ."), Remind),
         (bash("grep -rn user_id log/production.log"), Remind),
         (bash("rg user_id --include=*.yml"), Remind),
         (bash("grep -rn \"Something went wrong\" app"), Remind),
-        (bash("rg -c fetchUser src"), Nothing),
-        (bash("rg fetchUser src # graphmind-tried"), Nothing),
+        (bash("rg -c validateAddress src"), Nothing),
+        (bash("grep -rnc validateAddress src"), Nothing),
+        (bash("grep -cE validateAddress src/utils/validator.ts"), Nothing),
+        (bash("rg validateAddress src # graphmind-tried"), Nothing),
         // The Grep tool has no command to append a comment to: the marker goes in the pattern.
-        (json!({"tool_name": "Grep", "tool_input": {"pattern": "buyOrderCreated|graphmind-tried"}}), Nothing),
-        (json!({"tool_name": "Grep", "tool_input": {"pattern": "buyOrderCreated", "output_mode": "count"}}), Nothing),
+        (json!({"tool_name": "Grep", "tool_input": {"pattern": "sanitizeInput|graphmind-tried"}}), Nothing),
+        (json!({"tool_name": "Grep", "tool_input": {"pattern": "sanitizeInput", "output_mode": "count"}}), Nothing),
         // Only the pattern is classified: file operands and string literals are not symbol lookups.
         (bash("grep -n FROM Dockerfile.dev"), Remind),
         (bash("grep -rn user_id app/models"), Remind),
@@ -231,17 +235,33 @@ fn search_hook_routes_code_searches() {
         (bash("grep -rn 'Failed to fetch user_id' app"), Remind),
         (bash("grep -rn 'type of' app"), Remind),
         (bash("grep -rn TODO user_service"), Remind),
+        // Refused only when the graph knows the name: a field, a library call or new code is not.
+        (bash("rg fetchInBatches src"), Remind),
+        (bash("grep -rln \"Command::new\" src"), Remind),
+        (bash("grep -rn externalId src"), Remind),
+        // Code fragments and literals: quotes, `=>`, `->`, a `$name`.
+        (bash("grep -n -F -e \"'client_id' => \\$request->clientId\" app"), Remind),
+        (bash("grep -rn -e \"WALLET_KEY\" -e \"'create_wallet'\" src"), Remind),
+        // Third-party and scratch folders graphmind never indexes.
+        (bash("grep -n validateAddress ~/.cargo/registry/src/x/lib.rs"), Remind),
+        (bash("WT=/private/tmp/claude/scratch; cd $WT; grep -rn validateAddress src"), Remind),
         (json!({"tool_name": "Grep", "tool_input": {"pattern": "x", "path": "/private/tmp/proj"}}), Remind),
-        (json!({"tool_name": "Grep", "tool_input": {"pattern": "fetchInBatches", "path": "/private/tmp/proj"}}), Deny),
+        (json!({"tool_name": "Grep", "tool_input": {"pattern": "validateAddress", "path": "/private/tmp/proj"}}), Remind),
+        // Quotes respected: a `\\|` alternation, every command of the line, `$(…)`.
+        (bash("grep -n \"validateAddress\\|isValid\" src/utils/validator.ts | head"), Deny),
+        (bash("grep -n -E \"WalletService|Logger\" src/services/wallet.ts"), Deny),
+        (bash("rg -n TODO src; rg -n sanitizeInput src"), Deny),
+        (bash("f=$(grep -rl validateAddress src); echo $f"), Deny),
+        (bash("git diff | grep -n validateAddress"), Nothing),
         // A declaration is a symbol lookup; a flag's value is not the pattern.
-        (bash("grep -rn 'class Wallet' app"), Deny),
-        (bash("rg -A 3 fetchInBatches src"), Deny),
-        (bash("rg -e fetchInBatches src"), Deny),
+        (bash("grep -rn 'class WalletService' src"), Deny),
+        (bash("rg -A 3 validateAddress src"), Deny),
+        (bash("rg -e validateAddress src"), Deny),
         // Prefixes that run a search, and a description the agent writes, never exempt it.
-        (bash("git grep fetchInBatches"), Deny),
-        (bash("sudo grep -rn fetchInBatches src"), Deny),
-        (bash("env rg fetchInBatches src"), Deny),
-        (json!({"tool_name": "Bash", "tool_input": {"command": "rg fetchInBatches src", "description": "Find all usages"}}), Deny),
+        (bash("git grep validateAddress"), Deny),
+        (bash("sudo grep -rn validateAddress src"), Deny),
+        (bash("env rg validateAddress src"), Deny),
+        (json!({"tool_name": "Bash", "tool_input": {"command": "rg validateAddress src", "description": "Find all usages"}}), Deny),
         (bash("bfs . -name '*.rs'"), Remind),
         (json!({"tool_name": "Agent", "tool_input": {"subagent_type": "Explore", "prompt": "list the modules"}}), Remind),
         (bash("cargo test 2>&1 | grep FAILED"), Nothing),
@@ -269,7 +289,7 @@ fn symbol_grep_is_refused_every_time_unless_nudge_mode() {
     env.run_ok(&["build", "hooks-test"]); // the refusal needs a built graph
     let project = env.fixture_path();
     env.run_ok(&["install", "hook-claude"]);
-    let symbol = json!({"tool_name": "Bash", "tool_input": {"command": "rg fetchInBatches src"}, "session_id": "same"});
+    let symbol = json!({"tool_name": "Bash", "tool_input": {"command": "rg validateAddress src"}, "session_id": "same"});
     let other = json!({"tool_name": "Glob", "tool_input": {"pattern": "**/*.rs"}, "session_id": "same"});
     for _ in 0..3 {
         assert_eq!(outcome(&run_hook(&env, "graphmind-search.sh", &project, &symbol)), Outcome::Deny);
@@ -278,9 +298,11 @@ fn symbol_grep_is_refused_every_time_unless_nudge_mode() {
     assert_eq!(outcome(&run_hook(&env, "graphmind-search.sh", &project, &other)), Outcome::Nothing);
 
     // The refusal tells the Grep tool how to get through: it has no command to append a comment to.
-    let grep_tool = json!({"tool_name": "Grep", "tool_input": {"pattern": "fetchInBatches"}, "session_id": "same"});
+    let grep_tool = json!({"tool_name": "Grep", "tool_input": {"pattern": "validateAddress"}, "session_id": "same"});
     let out = run_hook(&env, "graphmind-search.sh", &project, &grep_tool);
     assert_eq!(outcome(&out), Outcome::Deny);
+    // The refusal says where graphmind has the symbol, so the agent needs no search turn.
+    assert!(out.contains("`validateAddress` (") && out.contains("validator.ts:"), "{out}");
     assert!(out.contains("|graphmind-tried"), "{out}");
     assert!(!out.contains("# graphmind-tried"), "{out}");
 
@@ -291,7 +313,8 @@ fn symbol_grep_is_refused_every_time_unless_nudge_mode() {
     assert_eq!(outcome(&run_hook(&env, "graphmind-search.sh", &project, &symbol)), Outcome::Nothing, "off");
 }
 
-/// A registered project whose graph is not built yet cannot answer a symbol lookup: the grep runs.
+/// A registered project whose graph is not built yet cannot answer a symbol lookup: the grep
+/// only gets the reminder.
 #[test]
 fn symbol_grep_runs_until_the_graph_is_built() {
     if std::process::Command::new("jq").arg("--version").output().is_err() {
@@ -301,8 +324,8 @@ fn symbol_grep_runs_until_the_graph_is_built() {
     current_setup(&env);
     let project = env.fixture_path();
     env.run_ok(&["install", "hook-claude"]);
-    let symbol = json!({"tool_name": "Bash", "tool_input": {"command": "rg fetchInBatches src"}, "session_id": "unbuilt"});
-    assert_eq!(outcome(&run_hook(&env, "graphmind-search.sh", &project, &symbol)), Outcome::Nothing);
+    let symbol = json!({"tool_name": "Bash", "tool_input": {"command": "rg validateAddress src"}, "session_id": "unbuilt"});
+    assert_eq!(outcome(&run_hook(&env, "graphmind-search.sh", &project, &symbol)), Outcome::Remind);
     env.run_ok(&["build", "hooks-test"]);
     assert_eq!(outcome(&run_hook(&env, "graphmind-search.sh", &project, &symbol)), Outcome::Deny);
 }

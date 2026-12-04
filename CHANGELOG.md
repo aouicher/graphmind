@@ -5,6 +5,12 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ## [Unreleased]
 
+### Changed
+
+- **A grep is refused only when graphmind knows the symbol, and the refusal says where it is.** The search hook looks the name up in the graph first (`graphmind query`). A name the graph holds is refused with its location (`` `listTransactions` (Function) in src/services/transaction.service.ts:120 ``), so the agent can go straight to `gm_fn`. A name the graph doesn't hold (a field, a library call such as `Command::new`, code written since the last build) only gets the once-per-session reminder. On a replay of real sessions, about one refusal in three was for such a name.
+- **Every search of a command line is checked, quotes respected.** A `\|` or `|` alternation inside quotes no longer cuts the command in two (`grep -n "def full_name\|def corporate?"` was only reminded), every command of a `;` / `&&` line is checked, and so are searches inside `$(…)`. A search fed by a pipe is still left alone.
+- **Fewer refusals of what isn't a symbol lookup:** a count flag anywhere in a short-flag cluster (`-cE`, `-rnc`), code fragments in the pattern (quotes, `=>`, `->`, `$name`), several `-e` patterns, and searches in folders graphmind never indexes (`node_modules`, `site-packages`, `vendor`, virtualenvs, `~/.cargo`, `/tmp`, `/private/tmp`, or a `cd $VAR` it can't follow).
+
 ## [0.3.17] - 2026-12-04
 
 ### Changed
