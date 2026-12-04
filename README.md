@@ -468,6 +468,25 @@ graphmind memory delete <id>
 
 Memories persist indefinitely until explicitly deleted. They are recalled automatically — you never need to ask "do you remember X?".
 
+### Anchors: facts that know when they are stale
+
+A fact is **anchored** to the code it names when it is saved: a function, method, class or type (fingerprint of its body), or a constant or config key (fingerprint of the lines that use it). Put code names in backticks, or pass `--anchor name[@file]` (MCP: `anchors`). Global facts are never anchored, and a fact that cannot be anchored is still saved.
+
+When the fact is recalled, its anchors are compared with your working tree and the graph, not with git history. The worst one adds a short suffix to the fact's line in `memory search`, `memory list` and the hooks:
+
+```
+  3f9a12c4 [decision] `handle_symbol_query` caps gm_fn at 5 definitions ⚠ changed: handle_symbol_query
+  77b0e1d2 [convention] Writes go through `with_file_lock` ⚠ gone: with_file_lock (+1)
+  9c21aa03 [bug] Cache leaks above 10k symbols ⚠ graph needs rebuild: cache.rs
+  51ac0e07 [pattern] `parse_args` lives elsewhere now → moved to src/cli.rs
+```
+
+A ⚠ means *to re-check*, not *false*. Review them with `graphmind memory check`, then rewrite the fact (`memory update <id> --content …`) or, when a changed fact is still true, accept the new code (`memory update <id> --confirm`); a fact whose code is gone has to be rewritten or deleted. `memory anchor --backfill` anchors existing facts on today's code. "Graph needs rebuild" appears once a file has been ahead of the graph for 21 days (`GRAPHMIND_ANCHOR_STALE_DAYS`).
+
+`gm_fn` and `gm_query` also list the facts anchored on a definition when the name resolves to one, so a decision is read when the code is.
+
+**What a fact does not name is not watched.** A fact about `handle_query` stays unflagged if only a constant it uses changes: anchor the constant too.
+
 ## Commands
 
 ### Setup & Init
@@ -545,9 +564,12 @@ graphmind embed --run --all         # generate embeddings for all projects
 
 ### Memory
 ```bash
-graphmind memory add "<fact>" [--slug <slug>] [--global]
+graphmind memory add "<fact>" [--slug <slug>] [--global] [--anchor name[@file]]
 graphmind memory search "<query>"
 graphmind memory list
+graphmind memory check [--slug <slug>]
+graphmind memory update <id> [--content "new text"] [--confirm]
+graphmind memory anchor --backfill [--dry-run]
 graphmind memory delete <id>
 ```
 
@@ -669,9 +691,9 @@ graphmind exposes 27 tools via MCP (Model Context Protocol):
 | `gm_export` | Export subgraph as Mermaid/DOT |
 | `gm_similar` | Find structurally similar symbols |
 | `gm_memory_search` | Search stored decisions/patterns |
-| `gm_memory_add` | Store a fact (requires confirmation) |
+| `gm_memory_add` | Store a fact (requires confirmation); code names in backticks anchor it to that code |
 | `gm_memory_list` | List memory entries |
-| `gm_memory_update` | Edit a fact in place (keeps its id; a type change can reset the expiry, a demotion the recall count) |
+| `gm_memory_update` | Edit a fact in place (keeps its id; a type change can reset the expiry, a demotion the recall count; `confirm=true` accepts the current code of a ⚠ fact) |
 | `gm_session_analyze` | Save several facts at once, skipping near-duplicates |
 | `gm_cross_query` | Symbol search across all projects |
 | `gm_cross_deps` | Cross-project dependency graph |
