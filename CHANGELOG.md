@@ -11,6 +11,13 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 - **Every search of a command line is checked, quotes respected.** A `\|` or `|` alternation inside quotes no longer cuts the command in two (`grep -n "def full_name\|def corporate?"` was only reminded), every command of a `;` / `&&` line is checked, and so are searches inside `$(…)`. A search fed by a pipe is still left alone.
 - **Fewer refusals of what isn't a symbol lookup:** a count flag anywhere in a short-flag cluster (`-cE`, `-rnc`), code fragments in the pattern (quotes, `=>`, `->`, `$name`), several `-e` patterns, and searches in folders graphmind never indexes (`node_modules`, `site-packages`, `vendor`, virtualenvs, `~/.cargo`, `/tmp`, `/private/tmp`, or a `cd $VAR` it can't follow).
 
+### Fixed
+
+- **`gm_search` and `gm_listeners` search the project you are working in.** Without `project`, they searched every registered project, each up to `limit`: with 47 projects and worktrees, `limit: 30` returned 1,259 results (144,000 characters), more than Claude Code shows, and mostly from other projects. They now search the project of the MCP server's working directory, like `gm_fn` and `gm_query`, and fall back to every project only when it has no match, saying so. `project="*"` searches every project on purpose.
+- **`limit` is for the whole answer**, not per project. Across several projects, each project's best hits come first, rank by rank.
+- **Generated code comes last** in search results (`generated.ts`, `*.generated.*`, `__generated__/`, `.pb.go`, `_pb2.py`, `.min.js`): its type names match almost any query and pushed the code people wrote out of the list.
+- **A signature takes one line**, cut at 120 characters, in search and caller/callee lists: multi-line signatures made one hit take up to ten lines.
+
 ## [0.3.17] - 2026-12-04
 
 ### Changed
