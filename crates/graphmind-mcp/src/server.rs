@@ -311,8 +311,9 @@ impl ServerHandler for GraphmindServer {
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _context: rmcp::service::RequestContext<RoleServer>,
+        context: rmcp::service::RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
+        crate::roots::ensure(context.peer.clone()).await;
         let name = &request.name;
         let args = serde_json::to_value(&request.arguments).unwrap_or_default();
         let result = handlers::dispatch_tool(name, &args);

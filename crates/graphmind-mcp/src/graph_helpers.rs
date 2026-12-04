@@ -46,8 +46,8 @@ pub(crate) fn resolve_project(explicit: Option<&str>) -> Result<ProjectConfig, S
 }
 
 /// The project of a call without `project`: the first of the client's roots, then
-/// `CLAUDE_PROJECT_DIR`, then the server's working directory that is, or is a
-/// worktree of, a registered project.
+/// `CLAUDE_PROJECT_DIR`, then the server's working directory that resolves to a
+/// registered project (an unregistered worktree resolves to its repo).
 fn default_project() -> Result<ProjectConfig, String> {
     let env_dir = std::env::var("CLAUDE_PROJECT_DIR").ok();
     let from_dirs = crate::roots::client_roots()

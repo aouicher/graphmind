@@ -152,7 +152,7 @@ fn a_root_that_is_an_unregistered_worktree_resolves_to_its_repo() {
         assert!(!resp["isError"].as_bool().unwrap_or(false), "{resp}");
         let slug = project_of(&resp).unwrap();
         assert_ne!(slug, "alpha", "the worktree is its own project: {resp}");
-        assert!(text(&resp).contains("worktrees/wt") || text(&resp).contains(&slug), "{resp}");
+        assert!(text(&resp).contains(worktree.canonicalize().unwrap().to_str().unwrap()), "{resp}");
     });
 }
 
