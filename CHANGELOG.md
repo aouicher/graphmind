@@ -5,6 +5,19 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ## [Unreleased]
 
+## [0.3.21] - 2026-12-04
+
+### Added
+- **Memory anchors: a fact knows when the code it names has changed.** When a fact is saved (`gm_memory_add`, `gm_session_analyze`, `graphmind memory add`), the code it names in backticks is anchored: a function, method, class or type by a fingerprint of its body, a constant or config key by the lines of its file that use it. `--anchor name[@file]` (MCP: `anchors`) names code explicitly. Global facts are never anchored, and a fact that can't be anchored is still saved; the response says what was anchored and why the rest wasn't.
+- When a fact is recalled (`memory search`, `memory list`, the hooks, `gm_memory_search`, `gm_memory_list`), its anchors are compared with the checkout's code, from the graph and the disk, never git. The worst one adds a short suffix to the fact's line: ` ⚠ changed: name`, ` ⚠ gone: name`, ` ⚠ graph needs rebuild: file` (a file ahead of the graph for 21 days, `GRAPHMIND_ANCHOR_STALE_DAYS`), or ` → moved to file` without a warning. A file newer than the graph gives no verdict until the next build. The suffix fits within `--max-chars`. `gm_memory_search` lines now show the fact's id.
+- `graphmind memory check` lists the flagged facts; `memory update <id> --confirm` (MCP: `confirm=true`) accepts the current code of a changed fact that is still true (up to 8 versions per anchor); new text anchors the fact again. `graphmind memory anchor --backfill [--dry-run]` anchors existing facts on today's code.
+- `gm_fn` and `gm_query` list the facts anchored on a definition (3 at most, flagged the same way) when the name resolves to one.
+- The README, the MCP instructions and the CLAUDE.md block ask for code names in backticks and say what to do with a ⚠ fact.
+
+### Upgrading
+
+Nothing breaks: memory files without anchors are read and written as before. Run `graphmind memory anchor --backfill --dry-run`, then without `--dry-run`, to anchor the facts you already have (they get today's code as the reference, so only later changes are flagged). Auto-setup, or `graphmind setup`, rewrites an unedited CLAUDE.md block. A process of an older version that rewrites a memory file drops its anchors: restart MCP servers after upgrading.
+
 ## [0.3.20] - 2026-12-04
 
 ### Changed
