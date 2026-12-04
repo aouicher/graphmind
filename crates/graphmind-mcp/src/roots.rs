@@ -1,6 +1,6 @@
-//! The directories the MCP client says it works in (`roots/list`), which pick the default
-//! project after `CLAUDE_PROJECT_DIR` and before the server's working directory: clients such as
-//! the Claude desktop app launch the server with `/` as its working directory. Roots naming
+//! The directories the MCP client says it works in (`roots/list`). They pick the default
+//! project after `CLAUDE_PROJECT_DIR` and before the server's working directory: clients such
+//! as the Claude desktop app launch the server with `/` as its working directory. Roots in
 //! several projects are ambiguous.
 
 use std::sync::atomic::{AtomicBool, Ordering};

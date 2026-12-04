@@ -1,5 +1,6 @@
 //! The project of a call without `project`: `CLAUDE_PROJECT_DIR`, then the client's roots (an
-//! error when they name several projects), then the server's working directory; and an actionable error when none of them is a registered project.
+//! error when they are in several projects), then the server's working directory; and an
+//! actionable error when none of them is a registered project.
 
 use graphmind_mcp::handlers::dispatch_tool;
 use graphmind_mcp::server::GraphmindServer;
@@ -78,60 +79,46 @@ fn roots(dirs: &[&Path]) {
     graphmind_mcp::set_client_roots(dirs.iter().map(|d| d.to_string_lossy().to_string()).collect());
 }
 
+/// Resolves a call without `project` with this working directory, `CLAUDE_PROJECT_DIR` and roots.
+fn default_project(cwd: &Path, env: Option<&Path>, root_dirs: &[&Path]) -> Option<String> {
+    std::env::set_current_dir(cwd).unwrap();
+    match env {
+        Some(dir) => unsafe { std::env::set_var("CLAUDE_PROJECT_DIR", dir) },
+        None => unsafe { std::env::remove_var("CLAUDE_PROJECT_DIR") },
+    }
+    roots(root_dirs);
+    project_of(&context(json!({})))
+}
+
+/// `outside` is in no project: a case that names it as the working directory proves the
+/// working directory is not consulted.
 #[test]
-fn working_directory_is_the_last_resort() {
-    with_env(|env| {
-        std::env::set_current_dir(&env.alpha).unwrap();
-        assert_eq!(project_of(&context(json!({}))).as_deref(), Some("alpha"));
+fn the_default_project_follows_env_then_roots_then_working_directory() {
+    with_env(|e| {
+        let cases: [(&Path, Option<&Path>, Vec<&Path>, &str); 4] = [
+            (&e.alpha, None, vec![], "alpha"),
+            (&e.alpha, Some(&e.beta), vec![], "beta"),
+            (&e.outside, Some(&e.alpha), vec![&e.beta, &e.alpha], "alpha"),
+            (&e.outside, Some(&e.outside), vec![&e.outside, &e.beta, &e.beta], "beta"),
+        ];
+        for (cwd, env, root_dirs, expected) in cases {
+            assert_eq!(default_project(cwd, env, &root_dirs).as_deref(), Some(expected), "{cwd:?} {env:?} {root_dirs:?}");
+        }
     });
 }
 
 #[test]
-fn claude_project_dir_beats_the_working_directory() {
-    with_env(|env| {
-        std::env::set_current_dir(&env.alpha).unwrap();
-        unsafe { std::env::set_var("CLAUDE_PROJECT_DIR", &env.beta) };
-        assert_eq!(project_of(&context(json!({}))).as_deref(), Some("beta"));
-    });
-}
-
-#[test]
-fn claude_project_dir_beats_client_roots() {
-    with_env(|env| {
-        std::env::set_current_dir(&env.outside).unwrap();
-        unsafe { std::env::set_var("CLAUDE_PROJECT_DIR", &env.alpha) };
-        roots(&[&env.beta, &env.alpha]);
-        assert_eq!(project_of(&context(json!({}))).as_deref(), Some("alpha"));
-    });
-}
-
-#[test]
-fn an_unresolvable_claude_project_dir_falls_back_to_the_roots() {
-    with_env(|env| {
-        unsafe { std::env::set_var("CLAUDE_PROJECT_DIR", &env.outside) };
-        roots(&[&env.outside, &env.beta]);
-        assert_eq!(project_of(&context(json!({}))).as_deref(), Some("beta"));
-    });
-}
-
-#[test]
-fn roots_naming_one_project_pick_it_and_unmatched_roots_are_skipped() {
-    with_env(|env| {
-        std::env::set_current_dir(&env.alpha).unwrap();
-        roots(&[&env.outside, &env.beta, &env.beta]);
-        assert_eq!(project_of(&context(json!({}))).as_deref(), Some("beta"));
-    });
-}
-
-#[test]
-fn roots_naming_several_projects_without_the_env_are_ambiguous() {
+fn roots_in_several_projects_without_the_env_are_ambiguous() {
     with_env(|env| {
         std::env::set_current_dir(&env.alpha).unwrap();
         roots(&[&env.beta, &env.alpha]);
         let resp = context(json!({}));
         assert!(resp["isError"].as_bool().unwrap_or(false), "{resp}");
         let msg = text(&resp);
-        assert!(msg.contains("alpha, beta") && msg.contains("project=<absolute path"), "{msg}");
+        for dir in [&env.alpha, &env.beta] {
+            assert!(msg.contains(dir.to_str().unwrap()), "{msg}");
+        }
+        assert!(msg.contains("project=<absolute path"), "{msg}");
         assert_eq!(project_of(&context(json!({ "project": "alpha" }))).as_deref(), Some("alpha"));
     });
 }
@@ -232,18 +219,35 @@ fn the_server_asks_a_roots_client_for_its_roots() {
     });
 }
 
+/// A git repo at `dir` with a worktree under it.
+fn repo_with_worktree(dir: &Path) -> PathBuf {
+    std::fs::write(dir.join("a.ts"), "export const a = 1;\n").unwrap();
+    git(dir, &["init", "-q"]);
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "-q", "-m", "init"]);
+    let worktree = dir.join(".claude/worktrees/wt");
+    git(dir, &["worktree", "add", "-q", worktree.to_str().unwrap()]);
+    worktree
+}
+
 #[test]
-fn a_registered_root_and_its_unregistered_worktree_are_not_ambiguous_and_are_not_linked() {
+fn a_root_and_its_own_unregistered_worktree_are_one_project_and_nothing_is_linked() {
     with_env(|env| {
-        std::fs::write(env.alpha.join("a.ts"), "export const a = 1;\n").unwrap();
-        git(&env.alpha, &["init", "-q"]);
-        git(&env.alpha, &["add", "."]);
-        git(&env.alpha, &["commit", "-q", "-m", "init"]);
-        let worktree = env.alpha.join(".claude/worktrees/wt");
-        git(&env.alpha, &["worktree", "add", "-q", worktree.to_str().unwrap()]);
+        let worktree = repo_with_worktree(&env.alpha);
         roots(&[&env.alpha, &worktree]);
         assert_eq!(project_of(&context(json!({}))).as_deref(), Some("alpha"));
-        let config = std::fs::read_to_string(std::path::Path::new(&std::env::var("HOME").unwrap()).join(".graphmind/config.json")).unwrap();
-        assert!(!config.contains("worktrees"), "the worktree must not be registered: {config}");
+        assert!(graphmind_config::Registry::list().iter().all(|p| p.primary.is_none()));
+    });
+}
+
+#[test]
+fn a_registered_root_and_an_unregistered_worktree_of_another_project_are_ambiguous() {
+    with_env(|env| {
+        let beta_worktree = repo_with_worktree(&env.beta);
+        roots(&[&env.alpha, &beta_worktree]);
+        let resp = context(json!({}));
+        assert!(resp["isError"].as_bool().unwrap_or(false), "{resp}");
+        assert!(text(&resp).contains(beta_worktree.to_str().unwrap()), "{resp}");
+        assert!(graphmind_config::Registry::list().iter().all(|p| p.primary.is_none()));
     });
 }
