@@ -5,9 +5,15 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ## [Unreleased]
 
+## [0.3.19] - 2026-12-04
+
 ### Fixed
 - MCP: `gm_search`, `gm_listeners`, `gm_fn` and `gm_query` no longer search every registered project when the server's project can't be resolved or has no match. They stay in the server's project and say so; `project="*"` searches them all. `gm_search` also embeds the query once per call instead of once per project, which made a search over dozens of projects take ~25 s with a remote embedding model.
-- MCP: when the client launches the server from `/` (the Claude desktop app), the default project now comes from the client's roots (`roots/list`), then `CLAUDE_PROJECT_DIR`, then the working directory (this applies to every tool that takes `project`, memory tools included; only the first root that maps to a project is used). A root that is an unregistered worktree resolves to its repo. When nothing resolves, the error names the working directory and says to pass `project=<absolute path or slug>`.
+- MCP: when the client launches the server from `/` (some desktop MCP clients), the default project now comes from the client's roots (`roots/list`), then `CLAUDE_PROJECT_DIR`, then the working directory (this applies to every tool that takes `project`, memory tools included; only the first root that maps to a project is used). A root that is an unregistered worktree resolves to its repo. When nothing resolves, the error names the working directory and says to pass `project=<absolute path or slug>`.
+
+### Upgrading
+
+Nothing to do: the server picks up the new resolution on its next start. A tool call that relied on the old silent fallback to every project now has to pass `project="*"`.
 
 ## [0.3.18] - 2026-12-04
 
