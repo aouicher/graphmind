@@ -5,6 +5,8 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ## [Unreleased]
 
+## [0.3.20] - 2026-12-04
+
 ### Changed
 - MCP: `gm_fn` and `gm_query` cap the matching symbols, not only the callers: 5 by default, or `limit` when given. `gm_fn symbol=create` on a large project used to return every match with its source (74,692 characters for 74 matches). A footer says how many more match and to narrow with `file=` or `kind=`; written code is listed before tests and docs, then by path. The answer is also cut at 40 KB. A call that matches one symbol (`file=` or an exact name) is unchanged. With `project="*"` the answer is always compact text (even with `format=json`) under one 40 KB cap for all projects.
 - MCP: `gm_fn_impact`, `gm_impact`, `gm_cross_query` and `gm_context` answer in compact text instead of JSON that embedded the full source of every caller or symbol: name, kind, `file:line` and signature. `gm_fn_impact` and `gm_cross_query` take `include_content=true` and `limit`; `gm_impact` takes `limit` (files sorted by path). Source is shown the same way everywhere: in full up to 100 lines, else the first 60 and last 20. `gm_context` is bounded to about 8 KB (10 memory entries cut to 240 characters, 15 links); its update notice is a text line, and a graph that fails to open is reported as unreadable rather than missing.
