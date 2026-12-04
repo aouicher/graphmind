@@ -168,6 +168,9 @@ pub struct MemoryEntry {
     /// Priority removed by hand: auto-promotion leaves the entry alone from then on.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     demoted: bool,
+    /// Code the fact depends on; omitted when empty, so files without anchors stay unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub anchors: Vec<crate::anchors::Anchor>,
 }
 
 /// Whether an entry is injected into every session, and why.
@@ -318,6 +321,7 @@ impl MemoryStore {
             expires_at,
             promoted: false,
             demoted: false,
+            anchors: Vec::new(),
         };
 
         // Under the lock: an append between another process's read and its rename (recall

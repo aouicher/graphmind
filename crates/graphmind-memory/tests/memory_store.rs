@@ -836,3 +836,54 @@ fn project_names_that_are_not_a_single_file_name_are_refused() {
     let contents: Vec<String> = store.list(Some("my-proj.v2")).into_iter().map(|e| e.content).collect();
     assert_eq!(contents.len(), 2, "{contents:?}");
 }
+
+// ── memory anchors: files written before anchors existed stay byte-identical ─
+
+#[test]
+fn files_without_anchors_are_read_and_rewritten_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let memory_dir = dir.path().join("memory");
+    std::fs::create_dir_all(&memory_dir).unwrap();
+    // Lines as 0.3.20 writes them (one with the auto-promotion flag).
+    let kept = [
+        r#"{"id":"3f9a12c4-0000-4000-8000-000000000001","created":"2026-12-01T10:00:00+00:00","updated":"2026-12-01T10:00:00+00:00","project":"proj","global":false,"type":"decision","content":"`handle_symbol_query` caps gm_fn at 5 definitions","tags":["mcp"],"session":"2026-12-01","priority":false,"ttl_days":null,"recall_count":3,"confidence":1.0,"source":"manual","expires_at":null}"#,
+        r#"{"id":"3f9a12c4-0000-4000-8000-000000000002","created":"2026-12-01T10:00:00+00:00","updated":"2026-12-02T10:00:00+00:00","project":"proj","global":false,"type":"convention","content":"JSONL writes go through with_file_lock","tags":[],"session":"2026-12-01","priority":true,"ttl_days":null,"recall_count":12,"confidence":1.0,"source":"manual","expires_at":null,"promoted":true}"#,
+    ];
+    let dropped = r#"{"id":"3f9a12c4-0000-4000-8000-000000000003","created":"2026-12-01T10:00:00+00:00","updated":"2026-12-01T10:00:00+00:00","project":"proj","global":false,"type":"context","content":"to delete","tags":[],"session":"2026-12-01","priority":false,"ttl_days":7,"recall_count":0,"confidence":1.0,"source":"manual","expires_at":null}"#;
+    let path = memory_dir.join("proj.jsonl");
+    std::fs::write(&path, format!("{}\n{}\n{}\n", kept[0], kept[1], dropped)).unwrap();
+
+    for line in kept {
+        let entry: MemoryEntry = serde_json::from_str(line).unwrap();
+        assert!(entry.anchors.is_empty());
+        assert_eq!(serde_json::to_string(&entry).unwrap(), line, "re-serialized line must be identical");
+    }
+
+    // A real rewrite of the file (deleting another entry) leaves the other lines untouched.
+    let store = MemoryStore::new(&memory_dir);
+    assert_eq!(store.list(Some("proj")).len(), 3);
+    store.delete_entry("3f9a12c4-0000-4000-8000-000000000003", Some("proj")).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), format!("{}\n{}\n", kept[0], kept[1]));
+}
+
+#[test]
+fn anchors_round_trip_through_the_store_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let memory_dir = dir.path().join("memory");
+    std::fs::create_dir_all(&memory_dir).unwrap();
+    let mut entry: MemoryEntry = serde_json::from_str(
+        r#"{"id":"a1b2c3d4-0000-4000-8000-000000000001","created":"2026-12-01T10:00:00+00:00","updated":"2026-12-01T10:00:00+00:00","project":"proj","global":false,"type":"decision","content":"c","tags":[],"session":"2026-12-01","priority":false,"ttl_days":null,"recall_count":0,"confidence":1.0,"source":"manual","expires_at":null}"#,
+    )
+    .unwrap();
+    entry.anchors = vec![graphmind_memory::anchors::Anchor {
+        symbol: "LIMIT_MATCHES".into(),
+        file: "crates/graphmind-mcp/src/formatting.rs".into(),
+        line: true,
+        hashes: vec![graphmind_memory::anchors::fingerprint("pub(crate) const LIMIT_MATCHES: usize = 5;")],
+    }];
+    let line = serde_json::to_string(&entry).unwrap();
+    assert!(line.contains(r#","anchors":[{"symbol":"LIMIT_MATCHES","file":"crates/graphmind-mcp/src/formatting.rs","line":true,"hashes":["#), "{line}");
+    std::fs::write(memory_dir.join("proj.jsonl"), format!("{line}\n")).unwrap();
+    let read = MemoryStore::new(&memory_dir).get("a1b2c3d4", Some("proj")).unwrap();
+    assert_eq!(read.anchors, entry.anchors);
+}

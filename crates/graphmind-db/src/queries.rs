@@ -179,6 +179,34 @@ impl<'a> GraphQueries<'a> {
         .collect()
     }
 
+    /// For each definition named `name`: `(file, fingerprint, fresh)`, for the memory anchors.
+    /// `fresh` says the graph is current for that file: it is in `files` and on disk under `root`,
+    /// not modified after `last_parsed`. A definition without `content` gets an empty
+    /// fingerprint and `fresh = false`, so it can never produce a verdict.
+    pub fn symbol_fingerprints(&self, name: &str, root: &std::path::Path) -> Vec<(String, String, bool)> {
+        let mut stmt = match self.db.prepare(
+            "SELECT s.file, s.content, f.last_parsed FROM symbols s
+             LEFT JOIN files f ON f.path = s.file
+             WHERE s.name = ?1 ORDER BY s.file, s.line_start",
+        ) {
+            Ok(s) => s,
+            Err(_) => return vec![],
+        };
+        let rows = stmt.query_map(params![name], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, Option<i64>>(2)?))
+        });
+        let Ok(rows) = rows else { return vec![] };
+        rows.filter_map(Result::ok)
+            .map(|(file, content, last_parsed)| match content {
+                Some(c) => {
+                    let fresh = last_parsed.is_some_and(|t| file_is_fresh(&root.join(&file), t));
+                    (file, crate::fingerprint::fingerprint(&c), fresh)
+                }
+                None => (file, String::new(), false),
+            })
+            .collect()
+    }
+
     pub fn search_symbols(&self, query: &str, limit: i64) -> Vec<SymbolRow> {
         self.search_symbols_filtered(query, limit, None, &[])
     }
@@ -935,6 +963,15 @@ pub fn fts_prefix_query(raw: &str) -> String {
         .map(|w| format!("\"{}\"*", w.replace('"', "\"\"")))
         .collect::<Vec<_>>()
         .join(" OR ")
+}
+
+/// Whether `path` exists and was not modified after `last_parsed` (Unix seconds).
+fn file_is_fresh(path: &std::path::Path, last_parsed: i64) -> bool {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .is_some_and(|d| d.as_secs() as i64 <= last_parsed)
 }
 
 #[cfg(test)]

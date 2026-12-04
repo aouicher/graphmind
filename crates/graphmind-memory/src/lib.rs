@@ -1,4 +1,5 @@
 pub mod store;
+pub mod anchors;
 mod identifiers;
 mod terms;
 pub mod search;
