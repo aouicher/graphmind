@@ -64,11 +64,18 @@ fn a_fact_saved_before_the_commit_is_pending_then_ok() {
 }
 
 #[test]
-fn a_qualifier_picks_the_definition_and_a_bare_homonym_is_not_anchored() {
+fn a_qualifier_picks_the_definition_and_a_bare_generic_word_is_not_reported() {
     let p = Project::new(&[("src/store.rs", STORE), ("src/cache.rs", CACHE)], true);
     let a = p.anchor("`Cache::new` is cheap; `new` is everywhere", &[]);
     assert_eq!(anchored(&a), [("new".into(), "src/cache.rs".into(), false)]);
-    assert!(note_for(&a, "new").contains("2 definitions"), "{:?}", report(&a));
+    assert!(!report(&a).iter().any(|l| l.contains("Not anchored: new")), "{:?}", report(&a));
+}
+
+#[test]
+fn a_name_not_found_is_reported_once() {
+    let p = Project::new(&[("src/store.rs", STORE)], true);
+    let a = p.anchor("`a.toLowerCase()` and `b.toLowerCase()`", &[]);
+    assert_eq!(report(&a).iter().filter(|l| l.starts_with("Not anchored: toLowerCase ")).count(), 1, "{:?}", report(&a));
 }
 
 #[test]
@@ -129,7 +136,7 @@ fn a_qualifier_that_is_no_symbol_does_not_anchor_a_lone_homonym() {
     // `new` exists once, in store.rs, but `Elsewhere` is neither that file nor a symbol in it.
     let a = p.anchor("`Elsewhere::new` builds it", &[]);
     assert!(a.anchors.is_empty(), "{a:?}");
-    assert!(note_for(&a, "new").contains("not a symbol"));
+    assert!(note_for(&a, "new").contains("not under that qualifier"), "{a:?}");
     assert_eq!(anchored(&p.anchor("`Store::new` builds it and `self.handle_query` too", &[])).len(), 2);
 }
 
