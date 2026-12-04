@@ -5,8 +5,9 @@ use serde_json::{json, Value};
 use std::path::Path;
 use std::process::Command;
 
-use crate::formatting::{err_text, json_text};
+use crate::formatting::{err_text, json_text, text_content};
 use crate::graph_helpers::{all_project_slugs, explicit_project, resolve_project};
+use crate::render;
 
 pub(crate) fn handle_cross_query(args: &Value) -> Value {
     let symbol = match args.get("symbol").and_then(|v| v.as_str()) {
@@ -14,8 +15,10 @@ pub(crate) fn handle_cross_query(args: &Value) -> Value {
         None => return err_text("Missing required parameter: symbol"),
     };
 
+    let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(5) as usize;
+    let include_content = args.get("include_content").and_then(|v| v.as_bool()).unwrap_or(false);
     let slugs = all_project_slugs();
-    let mut results: Vec<Value> = Vec::new();
+    let mut results = Vec::new();
 
     for slug in &slugs {
         let db_path = graphmind_config::paths::graph_db_path(slug);
@@ -30,18 +33,11 @@ pub(crate) fn handle_cross_query(args: &Value) -> Value {
         let gq = GraphQueries::new(&conn);
         let found = gq.find_symbol(symbol);
         if !found.is_empty() {
-            results.push(json!({
-                "project": slug,
-                "symbols": found
-            }));
+            results.push((slug.clone(), found));
         }
     }
 
-    json_text(&json!({
-        "symbol": symbol,
-        "results": results,
-        "projects_searched": slugs.len()
-    }))
+    text_content(&render::cross_query(symbol, &results, slugs.len(), limit, include_content))
 }
 
 pub(crate) fn handle_cross_deps(args: &Value) -> Value {

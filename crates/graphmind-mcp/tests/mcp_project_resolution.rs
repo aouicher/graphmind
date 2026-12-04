@@ -78,7 +78,7 @@ fn registered_slug_and_checkout_path_resolve() {
         for given in ["alpha", project.to_str().unwrap(), subdir.to_str().unwrap()] {
             let resp = dispatch_tool("gm_context", &json!({ "project": given }));
             assert!(!is_error(&resp), "{given}: {}", text(&resp));
-            assert!(text(&resp).contains("\"project\": \"alpha\""), "{given}: {}", text(&resp));
+            assert!(text(&resp).contains(">> context [alpha]"), "{given}: {}", text(&resp));
         }
     });
 }

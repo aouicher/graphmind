@@ -37,7 +37,7 @@ pub fn tool_defs() -> Vec<Tool> {
                 "file": { "type": "string", "description": "Filter by file path to disambiguate common symbol names" },
                 "kind": { "type": "string", "description": "Filter by symbol kind: Function, Method, Class, Interface, Type" },
                 "project": { "type": "string", "description": "Project slug or absolute checkout path (optional — defaults to this server's project; \"*\" for every registered project)" },
-                "limit": { "type": "integer", "description": "Max callers/callees to return (default 50)" },
+                "limit": { "type": "integer", "description": "Max matching symbols (default 5) and callers/callees (default 15) to return" },
                 "offset": { "type": "integer", "description": "Skip N callers/callees for pagination (default 0)" }
             },
             "required": ["symbol"]
@@ -49,7 +49,7 @@ pub fn tool_defs() -> Vec<Tool> {
                 "file": { "type": "string", "description": "Filter by file path to disambiguate common symbol names" },
                 "kind": { "type": "string", "description": "Filter by symbol kind: Function, Method, Class, Interface, Type" },
                 "project": { "type": "string", "description": "Project slug or absolute checkout path (optional — defaults to this server's project; \"*\" for every registered project)" },
-                "limit": { "type": "integer", "description": "Max callers/callees to return (default 50)" },
+                "limit": { "type": "integer", "description": "Max matching symbols (default 5) and callers/callees (default 15) to return" },
                 "offset": { "type": "integer", "description": "Skip N callers/callees for pagination (default 0)" }
             },
             "required": ["symbol"]
@@ -68,15 +68,18 @@ pub fn tool_defs() -> Vec<Tool> {
             "properties": {
                 "file": { "type": "string", "description": "File path" },
                 "depth": { "type": "integer", "description": "Max traversal depth (default 5)" },
+                "limit": { "type": "integer", "description": "Max files listed (default 100)" },
                 "project": { "type": "string", "description": "Project slug or absolute checkout path (optional)" }
             },
             "required": ["file"]
         })),
-        make_tool("gm_fn_impact", "Returns all transitive callers of a function (full blast radius at symbol level). Use before changing a function's signature or behavior. Complements gm_impact (file-level) — this is symbol-level. Pass file= when the name is ambiguous (matches multiple symbols across the codebase).", json!({
+        make_tool("gm_fn_impact", "Returns all transitive callers of a function (full blast radius at symbol level). Use before changing a function's signature or behavior. Complements gm_impact (file-level) — this is symbol-level. Pass file= when the name is ambiguous (matches multiple symbols across the codebase). Compact text: one line per caller, no source unless include_content=true.", json!({
             "type": "object",
             "properties": {
                 "symbol": { "type": "string", "description": "Function name" },
                 "file": { "type": "string", "description": "Filter by file path to disambiguate common symbol names" },
+                "limit": { "type": "integer", "description": "Max callers and files listed (default 50)" },
+                "include_content": { "type": "boolean", "description": "Include each caller's source, 40 lines at most (default false)" },
                 "project": { "type": "string", "description": "Project slug or absolute checkout path (optional)" }
             },
             "required": ["symbol"]
@@ -88,9 +91,11 @@ pub fn tool_defs() -> Vec<Tool> {
                 "project": { "type": "string", "description": "Project slug or absolute checkout path (optional)" }
             }
         })),
-        make_tool("gm_cycles", "Detects circular import/dependency chains between files in the project. Returns each cycle as an ordered list of files. Use when diagnosing build issues, layering violations, or before major refactors.", json!({
+        make_tool("gm_cycles", "Detects circular import/dependency chains between files in the project. Returns each cycle as A -> B -> A, grouped, test and doc files excluded by default. Use when diagnosing build issues, layering violations, or before major refactors.", json!({
             "type": "object",
             "properties": {
+                "include_tests": { "type": "boolean", "description": "Also report cycles through test and documentation files (default false)" },
+                "limit": { "type": "integer", "description": "Max cycle groups listed (default 20)" },
                 "project": { "type": "string", "description": "Project slug or absolute checkout path (optional)" }
             }
         })),
@@ -175,7 +180,9 @@ pub fn tool_defs() -> Vec<Tool> {
         make_tool("gm_cross_query", "Searches for a symbol by name across ALL registered projects. Use when you don't know which project owns a symbol, or when tracing a call that crosses project boundaries. Returns matches with project slug and file location.", json!({
             "type": "object",
             "properties": {
-                "symbol": { "type": "string", "description": "Symbol name to find" }
+                "symbol": { "type": "string", "description": "Symbol name to find" },
+                "limit": { "type": "integer", "description": "Max matches listed per project (default 5)" },
+                "include_content": { "type": "boolean", "description": "Include each match's source, 40 lines at most (default false)" }
             },
             "required": ["symbol"]
         })),

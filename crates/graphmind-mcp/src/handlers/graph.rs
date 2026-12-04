@@ -7,8 +7,9 @@ use super::file_page::{page, PageRequest, MAX_FILE_BYTES};
 use crate::formatting::{err_text, json_text, text_content};
 use crate::graph_helpers::{
     all_project_slugs, compact_edges, qualify_definitions, query_symbol_filtered,
-    with_graph, SymbolQueryOptions,
+    with_graph, SymbolQueryOptions, DEFAULT_MAX_MATCHES,
 };
+use crate::render;
 
 pub(crate) fn handle_query(args: &Value) -> Value {
     handle_symbol_query(args, false)
@@ -23,7 +24,10 @@ fn handle_symbol_query(args: &Value, default_include_content: bool) -> Value {
         Some(s) => s,
         None => return err_text("Missing required parameter: symbol"),
     };
-    let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(15) as usize;
+    let explicit_limit = args.get("limit").and_then(|v| v.as_u64()).map(|n| n as usize);
+    let limit = explicit_limit.unwrap_or(15);
+    // `limit` also caps the matching definitions when given; common names match hundreds.
+    let max_matches = explicit_limit.unwrap_or(DEFAULT_MAX_MATCHES);
     let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
     let file_filter = args.get("file").and_then(|v| v.as_str());
     let kind_filter = args.get("kind").and_then(|v| v.as_str());
@@ -44,6 +48,7 @@ fn handle_symbol_query(args: &Value, default_include_content: bool) -> Value {
         offset,
         include_content,
         format,
+        max_matches,
     };
 
     if project_slug != Some("*") {
@@ -72,7 +77,7 @@ fn handle_symbol_query(args: &Value, default_include_content: bool) -> Value {
         let gq = GraphQueries::new(&conn);
         let found = gq.find_symbol_filtered(symbol, file_filter, kind_filter);
         if !found.is_empty() {
-            let defs = qualify_definitions(&gq, &found, include_content);
+            let defs = qualify_definitions(&gq, &found[..found.len().min(max_matches)], include_content);
             let callers = gq.callers_filtered(symbol, file_filter);
             let callees = gq.callees_filtered(symbol, file_filter);
             let compact_callers = compact_edges(&gq, &callers);
@@ -81,6 +86,7 @@ fn handle_symbol_query(args: &Value, default_include_content: bool) -> Value {
             let callees_truncated = compact_callees.len() > limit;
             let mut entry = json!({
                 "project": slug,
+                "total_matches": found.len(),
                 "definitions": defs,
                 "callers": compact_callers.iter().skip(offset).take(limit).collect::<Vec<_>>(),
                 "callees": compact_callees.iter().skip(offset).take(limit).collect::<Vec<_>>(),
@@ -171,14 +177,10 @@ pub(crate) fn handle_impact(args: &Value) -> Value {
         .get("depth")
         .and_then(|v| v.as_u64())
         .unwrap_or(5) as usize;
+    let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(100) as usize;
     with_graph(args, |gq, _proj| {
         let impacted = gq.impact(file, depth);
-        json_text(&json!({
-            "file": file,
-            "depth": depth,
-            "impacted_files": impacted,
-            "count": impacted.len()
-        }))
+        text_content(&render::impact(file, depth, &impacted, limit))
     })
 }
 
@@ -224,21 +226,11 @@ pub(crate) fn handle_fn_impact(args: &Value) -> Value {
         None => return err_text("Missing required parameter: symbol"),
     };
     let file_filter = args.get("file").and_then(|v| v.as_str());
+    let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(50) as usize;
+    let include_content = args.get("include_content").and_then(|v| v.as_bool()).unwrap_or(false);
     with_graph(args, |gq, _proj| {
         let callers = gq.callers_filtered(symbol, file_filter);
-        let files: Vec<&str> = callers
-            .iter()
-            .map(|c| c.file.as_str())
-            .collect::<std::collections::HashSet<_>>()
-            .into_iter()
-            .collect();
-        json_text(&json!({
-            "symbol": symbol,
-            "callers": callers,
-            "affected_files": files,
-            "caller_count": callers.len(),
-            "file_count": files.len()
-        }))
+        text_content(&render::fn_impact(symbol, &callers, limit, include_content))
     })
 }
 
@@ -259,11 +251,10 @@ pub(crate) fn handle_map(args: &Value) -> Value {
 }
 
 pub(crate) fn handle_cycles(args: &Value) -> Value {
+    let include_tests = args.get("include_tests").and_then(|v| v.as_bool()).unwrap_or(false);
+    let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
     with_graph(args, |gq, _proj| {
-        let cycles = gq.detect_cycles();
-        json_text(&json!({
-            "cycles": cycles,
-            "count": cycles.len()
-        }))
+        let pairs = gq.detect_cycles();
+        text_content(&render::cycles(&pairs, include_tests, limit))
     })
 }

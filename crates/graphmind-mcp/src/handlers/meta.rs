@@ -2,10 +2,11 @@ use graphmind_db::queries::GraphQueries;
 use graphmind_db::schema::init_database;
 use graphmind_memory::cross_links::CrossLinkStore;
 use graphmind_memory::store::MemoryStore;
-use serde_json::{json, Value};
+use serde_json::Value;
 
-use crate::formatting::{err_text, format_local_time, json_text, text_content};
+use crate::formatting::{err_text, format_local_time, text_content};
 use crate::graph_helpers::{resolve_project, with_graph};
+use crate::render;
 
 pub(crate) fn handle_list_projects(_args: &Value) -> Value {
     let projects = graphmind_config::Registry::list();
@@ -54,44 +55,31 @@ pub(crate) fn handle_context(args: &Value) -> Value {
         Err(e) => return err_text(&e),
     };
 
-    // Graph stats
-    let graph_info = {
-        let db_path = graphmind_config::paths::graph_db_path(&proj.slug);
-        if db_path.exists() {
-            let db_path_str = db_path.to_string_lossy().to_string();
-            if let Ok(conn) = init_database(&db_path_str) {
-                let gq = GraphQueries::new(&conn);
-                let stats = gq.stats();
-                let langs = gq.language_breakdown();
-                json!({ "stats": stats, "languages": langs })
-            } else {
-                json!({ "error": "Failed to open graph db" })
-            }
-        } else {
-            json!({ "error": "No graph database" })
-        }
-    };
+    let db_path = graphmind_config::paths::graph_db_path(&proj.slug);
+    let conn = db_path
+        .exists()
+        .then(|| init_database(&db_path.to_string_lossy()).ok())
+        .flatten();
+    let graph = conn.as_ref().map(|c| {
+        let gq = GraphQueries::new(c);
+        (gq.stats(), gq.language_breakdown())
+    });
 
-    // Recent memory
     let store = MemoryStore::new(&graphmind_config::paths::memory_dir());
     let recent_memory: Vec<_> = store
         .list(Some(&graphmind_config::Registry::memory_key(&proj.slug)))
         .into_iter()
-        .take(10).collect();
-
-    // Cross links
+        .take(10)
+        .collect();
     let cl_store = CrossLinkStore::new(&graphmind_config::paths::cross_links_path());
     let cross_links = cl_store.find_by_project(&proj.slug);
 
-    let mut out = json!({
-        "project": proj.slug,
-        "path": proj.path,
-        "graph": graph_info,
-        "recent_memory": recent_memory,
-        "cross_links": cross_links
-    });
-    if let Some(notice) = super::update_notice() {
-        out["update_notice"] = json!(notice);
-    }
-    json_text(&out)
+    text_content(&render::context(
+        &proj.slug,
+        &proj.path,
+        graph.as_ref().map(|(s, l)| (s, l.as_slice())),
+        &recent_memory,
+        &cross_links,
+        super::update_notice().as_deref(),
+    ))
 }

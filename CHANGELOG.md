@@ -5,6 +5,15 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ## [Unreleased]
 
+### Changed
+- MCP: `gm_fn` and `gm_query` cap the matching symbols, not only the callers: 5 by default, or `limit` when given. `gm_fn symbol=create` on a large project used to return every match with its source (74,692 characters for 74 matches). A footer now says how many more match and to narrow with `file=` or `kind=`. The answer is also cut at 40 KB. A call that matches one symbol (`file=` or an exact name) is unchanged. With `project="*"` the cap applies per project, and the JSON format reports `total_matches`.
+- MCP: `gm_fn_impact`, `gm_impact`, `gm_cross_query` and `gm_context` answer in compact text instead of JSON that embedded the full source of every caller or symbol: name, kind, `file:line` and signature. `gm_fn_impact` and `gm_cross_query` take `include_content=true` for the source (40 lines per symbol at most) and `limit`; `gm_impact` takes `limit`. `gm_context` is bounded to about 8 KB (memory entries cut to 240 characters, 10 entries, 15 links).
+- MCP: `gm_cycles` reports cycles as `A -> B -> A`, grouped into tangles, instead of a flat list of file pairs, and leaves out test and documentation files. `include_tests=true` brings them back; `limit` caps the groups.
+
+### Upgrading
+
+Clients that parsed the JSON of `gm_fn_impact`, `gm_impact`, `gm_cross_query`, `gm_cycles` or `gm_context` (`caller_count`, `impacted_files`, `cycles`, `results`…) must read the text instead. Nothing in graphmind's own hooks or CLI does.
+
 ## [0.3.19] - 2026-12-04
 
 ### Fixed

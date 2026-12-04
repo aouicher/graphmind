@@ -9,6 +9,19 @@ pub(crate) fn format_local_time(utc_rfc3339: &str) -> String {
 
 pub(crate) const MAX_RESPONSE_BYTES: usize = 800_000;
 
+/// Ceiling for the compact text answers: about 10k tokens, well under what a client shows.
+pub(crate) const MAX_TEXT_BYTES: usize = 40_000;
+
+/// `text` cut at the last whole line within `max` bytes, with a note saying so.
+pub(crate) fn cap_text(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_string();
+    }
+    let head = &text[..text.floor_char_boundary(max)];
+    let head = head.rfind('\n').map_or(head, |i| &head[..i]);
+    format!("{head}\n\n… output cut at {max} bytes ({} total). Narrow the query (file=, kind=, limit=).", text.len())
+}
+
 pub(crate) fn text_content(text: &str) -> Value {
     json!({
         "content": [{ "type": "text", "text": text }]

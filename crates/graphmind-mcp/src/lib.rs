@@ -1,5 +1,6 @@
 mod formatting;
 mod graph_helpers;
+mod render;
 mod search_helpers;
 mod export_helpers;
 mod roots;

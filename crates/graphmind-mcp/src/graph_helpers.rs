@@ -3,7 +3,7 @@ use graphmind_db::queries::GraphQueries;
 use graphmind_db::schema::init_database;
 use serde_json::{json, Value};
 
-use crate::formatting::{err_text, json_text, text_content, compact_symbol_line, compact_edge_line};
+use crate::formatting::{cap_text, err_text, json_text, text_content, compact_symbol_line, compact_edge_line, MAX_TEXT_BYTES};
 
 pub(crate) fn with_graph<F>(args: &Value, f: F) -> Value
 where
@@ -166,7 +166,12 @@ pub(crate) struct SymbolQueryOptions<'a> {
     pub offset: usize,
     pub include_content: bool,
     pub format: &'a str,
+    /// How many matching definitions to show; the rest are only counted.
+    pub max_matches: usize,
 }
+
+/// Matching definitions shown when the caller sets no `limit`.
+pub(crate) const DEFAULT_MAX_MATCHES: usize = 5;
 
 impl<'a> Default for SymbolQueryOptions<'a> {
     fn default() -> Self {
@@ -177,6 +182,7 @@ impl<'a> Default for SymbolQueryOptions<'a> {
             offset: 0,
             include_content: false,
             format: "compact",
+            max_matches: DEFAULT_MAX_MATCHES,
         }
     }
 }
@@ -189,7 +195,9 @@ pub(crate) fn query_symbol_filtered(gq: &GraphQueries, slug: &str, symbol: &str,
     let include_content = opts.include_content;
     let format = opts.format;
     let symbols = gq.find_symbol_filtered(symbol, file, kind);
-    let definitions = qualify_definitions(gq, &symbols, include_content);
+    let total_matches = symbols.len();
+    let definitions = qualify_definitions(gq, &symbols[..total_matches.min(opts.max_matches)], include_content);
+    let hidden_matches = total_matches - definitions.len();
     let all_callers = gq.callers_filtered(symbol, file);
     let all_callees = gq.callees_filtered(symbol, file);
     let compact_callers = compact_edges(gq, &all_callers);
@@ -246,7 +254,10 @@ pub(crate) fn query_symbol_filtered(gq: &GraphQueries, slug: &str, symbol: &str,
             lines.push(format!("\nImports{}:", trunc));
             for c in &imports { lines.push(compact_edge_line(c)); }
         }
-        return text_content(&lines.join("\n"));
+        if hidden_matches > 0 {
+            lines.push(format!("\n… {hidden_matches} more matching symbols not shown (narrow with file= or kind=, or raise limit)."));
+        }
+        return text_content(&cap_text(&lines.join("\n"), MAX_TEXT_BYTES));
     }
 
     let mut result = json!({
@@ -259,6 +270,10 @@ pub(crate) fn query_symbol_filtered(gq: &GraphQueries, slug: &str, symbol: &str,
         "imports": imports,
     });
     let obj = result.as_object_mut().unwrap();
+    if hidden_matches > 0 {
+        obj.insert("matches_truncated".into(), json!(true));
+        obj.insert("total_matches".into(), json!(total_matches));
+    }
     if callers_truncated {
         obj.insert("callers_truncated".into(), json!(true));
         obj.insert("total_callers".into(), json!(call_callers_all.len()));
