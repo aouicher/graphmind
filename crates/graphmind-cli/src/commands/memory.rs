@@ -131,7 +131,7 @@ pub fn anchor_backfill(slug: Option<&str>, dry_run: bool) {
     let anchored: Vec<(String, Vec<_>)> =
         found.into_iter().filter(|(_, a)| !a.anchors.is_empty()).map(|(id, a)| (id, a.anchors)).collect();
     let total: usize = anchored.iter().map(|(_, a)| a.len()).sum();
-    let summary = format!("{} of {} facts anchored ({total} anchors)", anchored.len(), facts.len());
+    let summary = format!("{} of {} facts anchored ({total} anchors) against {}", anchored.len(), facts.len(), checkout.root().display());
     if dry_run {
         println!("{summary}; dry run, nothing written");
     } else if anchored.is_empty() {

@@ -42,6 +42,9 @@ impl Project {
             .arg("-C")
             .arg(&self.root)
             .env("GIT_CEILING_DIRECTORIES", self._dir.path())
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
             .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"])
             .args(args)
             .output()
@@ -69,8 +72,8 @@ impl Project {
 
     /// The recall-time status of every anchor of `a`, against the graph as built now.
     fn statuses(&self, a: &Anchoring) -> Vec<AnchorStatus> {
-        let checkout = Checkout::open(&self.root, &self.db);
-        let g = checkout.graph().unwrap();
+        let conn = graphmind_db::schema::init_database(&self.db.to_string_lossy()).unwrap();
+        let g = graphmind_db::queries::GraphQueries::new(&conn);
         a.anchors
             .iter()
             .map(|x| status(x, &g.symbol_fingerprints(&x.symbol, &self.root).unwrap(), g.is_file_fresh(&x.file, &self.root).unwrap()))
@@ -241,4 +244,49 @@ fn tests_are_left_out_and_a_fact_gets_five_anchors_at_most() {
     assert_eq!(a.anchors.len(), 5);
     assert_eq!(a.anchors[0].file, "src/lib.rs", "the test file's g0 is not a definition to anchor on");
     assert!(note_for(&a, "g5").contains("5 anchors at most"), "{:?}", report(&a));
+}
+
+#[test]
+fn a_twin_added_in_the_session_makes_a_graph_name_ambiguous() {
+    let p = Project::new(&[("src/store.rs", STORE)], true);
+    p.write("src/twin.rs", "pub fn handle_query() {}\n");
+    let a = p.anchor("`handle_query` caps results", &[]);
+    assert!(a.anchors.is_empty(), "{a:?}");
+    assert!(note_for(&a, "handle_query").contains("2 definitions"), "{:?}", report(&a));
+}
+
+#[test]
+fn a_symbol_moved_in_the_session_is_found_in_its_new_file() {
+    let p = Project::new(&[("src/store.rs", STORE)], true);
+    std::fs::remove_file(p.root.join("src/store.rs")).unwrap();
+    p.write("src/moved.rs", STORE);
+    let a = p.anchor("`handle_query` caps results", &[]);
+    assert_eq!(anchored(&a), [("handle_query".into(), "src/moved.rs".into(), false)]);
+}
+
+#[test]
+fn a_changed_tracked_file_the_graph_does_not_index_is_not_read() {
+    let p = Project::new(&[("src/store.rs", STORE)], true);
+    p.write(".graphmind-excluded.rs", "pub fn hidden_fn() {}\n");
+    p.write("notes.rs", "pub fn tracked_later() {}\n");
+    p.commit();
+    p.write("notes.rs", "pub fn tracked_later() {}\npub fn tracked_later_two() {}\n");
+    // Tracked, modified, and absent from the graph built before it existed: not read.
+    assert!(p.anchor("`tracked_later_two`", &[]).anchors.is_empty());
+    assert!(p.anchor("", &["tracked_later@notes.rs"]).anchors.is_empty());
+}
+
+#[test]
+fn a_capped_scan_does_not_vouch_for_a_single_hit() {
+    let p = Project::new(&[("src/store.rs", STORE)], true);
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    for i in 0..MAX_SCANNED_FILES {
+        p.write(&format!("src/g{i}.rs"), &format!("pub fn g{i}() {{}}\n"));
+        std::fs::File::options().write(true).open(p.root.join(format!("src/g{i}.rs"))).unwrap().set_modified(old).unwrap();
+    }
+    p.write("src/lonely.rs", "pub fn lonely_fn() {}\n");
+    // Read (newest), but an unread changed file could define it too: no anchor.
+    let a = p.anchor("`lonely_fn` is defined", &[]);
+    assert!(a.anchors.is_empty(), "{a:?}");
+    assert!(note_for(&a, "lonely_fn").contains("more files than scanned"), "{:?}", report(&a));
 }

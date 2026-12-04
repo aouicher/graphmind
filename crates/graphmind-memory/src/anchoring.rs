@@ -15,7 +15,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 /// Most anchors one fact gets.
-pub const MAX_ANCHORS: usize = 5;
+const MAX_ANCHORS: usize = 5;
 /// Most changed files the working-tree scan reads, for a name the graph does not have yet.
 pub const MAX_SCANNED_FILES: usize = 30;
 /// Changed files larger than this are not read by the scan (bundles, dumps).
@@ -30,6 +30,8 @@ const PLAIN_QUALIFIERS: &[&str] = &["self", "Self", "this", "crate", "super"];
 pub struct Checkout {
     root: PathBuf,
     db: Option<Connection>,
+    /// The graph file exists but could not be opened (a build holds it, or it is corrupt).
+    graph_unavailable: bool,
     scan: OnceCell<Option<Scan>>,
 }
 
@@ -37,20 +39,22 @@ impl Checkout {
     /// The checkout at `root`, with its graph at `db_path` when that graph is built.
     pub fn open(root: &Path, db_path: &Path) -> Self {
         let db = if db_path.exists() { graphmind_db::schema::init_database(&db_path.to_string_lossy()).ok() } else { None };
-        Self { root: root.to_path_buf(), db, scan: OnceCell::new() }
+        let graph_unavailable = db.is_none() && db_path.exists();
+        Self { root: root.to_path_buf(), db, graph_unavailable, scan: OnceCell::new() }
     }
 
     pub fn root(&self) -> &Path {
         &self.root
     }
 
-    pub fn graph(&self) -> Option<GraphQueries<'_>> {
+    fn graph(&self) -> Option<GraphQueries<'_>> {
         self.db.as_ref().map(GraphQueries::new)
     }
 
     /// The changed and new files; `None` outside a git checkout.
     fn scan(&self) -> Option<&Scan> {
-        self.scan.get_or_init(|| scan(&self.root)).as_ref()
+        let indexed = |p: &str| self.graph().is_some_and(|g| g.is_indexed_file(p));
+        self.scan.get_or_init(|| scan(&self.root, indexed)).as_ref()
     }
 
     /// Whether `rel` is a file the graph indexes or the session changed: the only files read.
@@ -266,30 +270,47 @@ fn resolve(checkout: &Checkout, c: &Candidate, cited: &[String]) -> Result<Ancho
         let rel = checkout.relative(file).ok_or_else(|| Skip::NotIndexed(file.clone()))?;
         return in_file(checkout, &c.name, &rel);
     }
-    let q = c.qualifier.as_deref();
-    if let Some(graph) = checkout.graph() {
-        let sites = graph_sites(&graph, &c.name)?;
-        let kept: Vec<&Site> =
-            sites.iter().filter(|s| qualifies(&s.file, q, |q| graph.has_symbol(q, &s.file).unwrap_or(false))).collect();
-        match kept.as_slice() {
-            [site] => return symbol(checkout, &c.name, &site.file, &site.language),
-            [] if !sites.is_empty() => return Err(Skip::NotASymbol),
-            [] => {}
-            more => return Err(Skip::Ambiguous(more.len())),
-        }
+    if checkout.graph_unavailable {
+        return Err(Skip::Failed("the graph is unavailable (a build may hold it); pass an explicit file".into()));
     }
-    let Some(scan) = checkout.scan() else { return cited_lines(checkout, &c.name, cited).ok_or(Skip::NoGit) };
-    let hits: Vec<(&ScannedFile, Vec<&str>)> = scan
-        .files
-        .iter()
-        .filter(|f| qualifies(&f.path, q, |q| f.defines(q)))
-        .map(|f| (f, hashes_of(&f.defs, &c.name)))
-        .filter(|(_, hashes)| !hashes.is_empty())
-        .collect();
-    match hits.as_slice() {
-        [(file, hashes)] if hashes.len() == 1 => Ok(symbol_anchor(&c.name, &file.path, hashes[0])),
-        [] => cited_lines(checkout, &c.name, cited).ok_or(if scan.capped { Skip::ScanCapped } else { Skip::NotASymbol }),
-        more => Err(Skip::Ambiguous(more.iter().map(|(_, h)| h.len()).sum())),
+    let q = c.qualifier.as_deref();
+    let graph = checkout.graph();
+    let sites = match &graph {
+        Some(g) => graph_sites(g, &c.name)?,
+        None => Vec::new(),
+    };
+    let scan = checkout.scan();
+    // Changed files are read from disk, so the graph's view of them is stale and left out, like a
+    // file renamed or deleted since the build.
+    let stale = |file: &str| scan.is_some_and(|s| s.file(file).is_some()) || !checkout.root.join(file).is_file();
+    let has_symbol = |q: &str, file: &str| graph.as_ref().is_some_and(|g| g.has_symbol(q, file).unwrap_or(false));
+    let from_graph: Vec<&Site> =
+        sites.iter().filter(|s| !stale(&s.file) && qualifies(&s.file, q, |q| has_symbol(q, &s.file))).collect();
+    let from_scan: Vec<(&ScannedFile, Vec<&str>)> = scan
+        .map(|sc| {
+            sc.files
+                .iter()
+                .filter(|f| qualifies(&f.path, q, |q| f.defines(q)))
+                .map(|f| (f, hashes_of(&f.defs, &c.name)))
+                .filter(|(_, hashes)| !hashes.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let total = from_graph.len() + from_scan.iter().map(|(_, h)| h.len()).sum::<usize>();
+    match (from_graph.as_slice(), from_scan.as_slice()) {
+        ([site], []) => symbol(checkout, &c.name, &site.file, &site.language),
+        // A definition found in the scan may have a twin in a changed file the scan did not read.
+        ([], [(file, hashes)]) if hashes.len() == 1 => match scan {
+            Some(sc) if sc.capped => Err(Skip::ScanCapped),
+            _ => Ok(symbol_anchor(&c.name, &file.path, hashes[0])),
+        },
+        _ if total > 1 => Err(Skip::Ambiguous(total)),
+        _ if !sites.is_empty() => Err(Skip::NotASymbol),
+        _ => cited_lines(checkout, &c.name, cited).ok_or(match scan {
+            None => Skip::NoGit,
+            Some(sc) if sc.capped => Skip::ScanCapped,
+            Some(_) => Skip::NotASymbol,
+        }),
     }
 }
 
@@ -392,42 +413,57 @@ impl ScannedFile {
     }
 }
 
+/// A changed file the scan may read.
+struct Changed {
+    path: String,
+    language: &'static str,
+    full: PathBuf,
+    modified: std::time::SystemTime,
+}
+
 /// The changed and new files of the checkout at `root` that a build would index (known language,
 /// not hidden or excluded by default, at most [`MAX_SCANNED_BYTES`]), newest first, at most
-/// [`MAX_SCANNED_FILES`]. `None` when `root` is not a git checkout.
-fn scan(root: &Path) -> Option<Scan> {
+/// [`MAX_SCANNED_FILES`]. A tracked file is read only when the graph indexes it (`indexed`), so the
+/// project's own excludes hold; a new file is read unless git ignores it. `None` when `root` is not
+/// a git checkout.
+fn scan(root: &Path, indexed: impl Fn(&str) -> bool) -> Option<Scan> {
     let git = |args: &[&str]| -> Option<Vec<String>> {
         let out = Command::new("git").arg("-C").arg(root).args(args).output().ok()?;
         out.status.success().then(|| {
             String::from_utf8_lossy(&out.stdout).split('\0').filter(|p| !p.is_empty()).map(String::from).collect()
         })
     };
-    let mut changed = git(&["ls-files", "-z", "--others", "--exclude-standard"])?;
-    // Fails before the first commit; untracked files are then all there is.
-    changed.extend(git(&["diff", "-z", "--name-only", "--relative", "HEAD"]).unwrap_or_default());
+    let new = git(&["ls-files", "-z", "--others", "--exclude-standard"])?;
+    // Before the first commit there is no HEAD to diff: every tracked file counts as changed.
+    let tracked = git(&["diff", "-z", "--name-only", "--relative", "HEAD"])
+        .or_else(|| git(&["ls-files", "-z", "--cached"]))
+        .unwrap_or_default();
+    let mut changed: Vec<(String, bool)> =
+        new.into_iter().map(|p| (p, true)).chain(tracked.into_iter().map(|p| (p, false))).collect();
     changed.sort();
-    changed.dedup();
+    changed.dedup_by(|a, b| a.0 == b.0);
     let canonical = std::fs::canonicalize(root).ok()?;
-    let mut files: Vec<(String, &'static str, PathBuf, std::time::SystemTime)> = changed
+    let skipped = skipped_by_default(root);
+    let mut files: Vec<Changed> = changed
         .into_iter()
-        .filter(|p| !skipped_by_default(root, p))
-        .filter_map(|p| {
-            let language = language_by_name(&p)?;
-            let path = project_file(&canonical, &canonical.join(&p))?;
-            let meta = std::fs::metadata(&path).ok()?;
+        .filter(|(p, new)| !skipped(p) && (*new || indexed(p)))
+        .filter_map(|(path, _)| {
+            let language = language_by_name(&path)?;
+            let full = project_file(&canonical, &canonical.join(&path))?;
+            let meta = std::fs::metadata(&full).ok()?;
             (meta.len() <= MAX_SCANNED_BYTES).then_some(())?;
-            Some((p, language, path, meta.modified().ok()?))
+            Some(Changed { path, language, full, modified: meta.modified().ok()? })
         })
         .collect();
-    files.sort_by_key(|f| std::cmp::Reverse(f.3));
+    files.sort_by_key(|f| std::cmp::Reverse(f.modified));
     let capped = files.len() > MAX_SCANNED_FILES;
     files.truncate(MAX_SCANNED_FILES);
     let files = files
         .into_iter()
-        .filter_map(|(path, language, full, _)| {
-            let text = std::fs::read_to_string(full).ok()?;
-            let defs = if anchorable(&path, language) { file_definitions(&path, &text, language).unwrap_or_default() } else { Vec::new() };
-            Some(ScannedFile { path, defs })
+        .filter_map(|f| {
+            let text = std::fs::read_to_string(&f.full).ok()?;
+            let defs = if anchorable(&f.path, f.language) { file_definitions(&f.path, &text, f.language).unwrap_or_default() } else { Vec::new() };
+            Some(ScannedFile { path: f.path, defs })
         })
         .collect();
     Some(Scan { files, capped })
