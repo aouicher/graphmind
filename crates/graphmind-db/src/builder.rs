@@ -465,7 +465,7 @@ impl GraphBuilder {
 
             if let Err(e) = self.db.execute(
                 "INSERT OR REPLACE INTO files (path, language, hash, last_parsed) VALUES (?1, ?2, ?3, ?4)",
-                params![rel_path, file.language, "", now],
+                params![rel_path, file.language, FileHashCache::hash(&content), now],
             ) {
                 eprintln!("warn: failed to insert file {}: {}", display_path(&rel_path), e);
             }

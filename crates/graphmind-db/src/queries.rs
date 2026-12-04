@@ -104,7 +104,7 @@ pub struct SimilarResult {
 }
 
 pub struct GraphQueries<'a> {
-    db: &'a Connection,
+    pub(crate) db: &'a Connection,
 }
 
 impl<'a> GraphQueries<'a> {

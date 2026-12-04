@@ -59,7 +59,8 @@ impl FileHashCache {
         }
     }
 
-    fn hash(content: &str) -> String {
+    /// SHA-256 of a file's content, as the cache and `files.hash` store it.
+    pub fn hash(content: &str) -> String {
         let mut hasher = Sha256::new();
         hasher.update(content.as_bytes());
         format!("{:x}", hasher.finalize())
