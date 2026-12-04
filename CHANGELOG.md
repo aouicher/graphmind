@@ -5,6 +5,8 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ## [Unreleased]
 
+## [0.3.18] - 2026-12-04
+
 ### Changed
 
 - **A grep is refused only when graphmind knows the symbol, and the refusal says where it is.** The search hook looks the name up in the graph first (`graphmind query`). A name the graph holds is refused with its location (`` `listTransactions` (Function) in src/services/transaction.service.ts:120 ``), so the agent can go straight to `gm_fn`. A name the graph doesn't hold (a field, a library call such as `Command::new`, code written since the last build) only gets the once-per-session reminder. On a replay of real sessions, about one refusal in three was for such a name.
