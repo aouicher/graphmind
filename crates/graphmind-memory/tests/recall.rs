@@ -184,7 +184,7 @@ fn only_the_facts_of_this_checkouts_project_are_judged() {
 fn new_text_anchors_the_fact_again() {
     let p = Project::new(&[("src/store.rs", STORE)], true);
     let mut f = fact(&p, "`handle_query` adds one");
-    let report = f.edit(&p, Some(Edit::Reanchor("`other` does nothing"))).unwrap();
+    let report = f.edit(&p, Some(Edit::Reanchor("`store::other` does nothing"))).unwrap();
     assert_eq!(report, ["Anchored: other (src/store.rs)"]);
     assert_eq!(f.entry.anchors.iter().map(|a| a.symbol.as_str()).collect::<Vec<_>>(), ["other"]);
 

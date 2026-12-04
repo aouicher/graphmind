@@ -22,6 +22,10 @@ pub const MAX_SCANNED_FILES: usize = 30;
 const MAX_SCANNED_BYTES: u64 = 1 << 20;
 /// Shortest name kept when prose only spells it like one (no backticks, no call).
 const MIN_PROSE_NAME_CHARS: usize = 3;
+/// Longest plain lowercase word too common to anchor on its own (`create`, `find`, `if`): a fact
+/// that names one also means the library call or the keyword. With a qualifier (`Store::create`) or
+/// a file (`create@src/store.rs`) it is anchored like any name.
+const MAX_GENERIC_WORD_CHARS: usize = 6;
 /// Qualifiers that name no symbol: `self.store` and `crate::store` mean `store`.
 const PLAIN_QUALIFIERS: &[&str] = &["self", "Self", "this", "crate", "super"];
 
@@ -45,6 +49,11 @@ impl Checkout {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// Whether the project's graph is open: without it, a name is "not found" for want of a build.
+    pub fn has_graph(&self) -> bool {
+        self.db.is_some()
     }
 
     pub(crate) fn graph(&self) -> Option<GraphQueries<'_>> {
@@ -96,6 +105,8 @@ pub enum Skip {
     Ambiguous(usize),
     /// Neither in the graph nor in the changed files, and no cited file names it.
     NotASymbol,
+    /// Defined, but not under the qualifier written (`client.fetch_all` for `Api::fetch_all`).
+    OtherQualifier,
     /// Not in the graph, and the checkout is not a git checkout: its changed files are unknown.
     NoGit,
     /// Not in the graph, and more files changed than the scan reads.
@@ -142,6 +153,7 @@ impl Anchoring {
             let why = match &s.why {
                 Skip::Ambiguous(n) => format!("{n} definitions; pass {pass}"),
                 Skip::NotASymbol => format!("not a symbol; pass {pass}"),
+                Skip::OtherQualifier => format!("defined, but not under that qualifier; pass {pass}"),
                 Skip::NoGit => format!("no git checkout for the working-tree scan; pass {pass} explicitly"),
                 Skip::ScanCapped => format!("session touches more files than scanned; pass {pass} explicitly"),
                 Skip::NotIndexed(file) => format!("{file} is neither indexed nor changed in this checkout"),
@@ -152,6 +164,17 @@ impl Anchoring {
             format!("Not anchored: {} ({why})", s.name)
         });
         anchored.into_iter().chain(skipped).collect()
+    }
+
+    /// The names the fact writes like project code (`increment_recall`, `fetchInBatches`) that no
+    /// definition in the checkout matches: code renamed or removed since the fact was written, or
+    /// never there. Plain words (`Number`) are left out: they are more often library names.
+    pub fn missing(&self) -> Vec<&str> {
+        self.skipped
+            .iter()
+            .filter(|s| s.why == Skip::NotASymbol && looks_like_name(&s.name) && !self.anchors.iter().any(|a| a.symbol == s.name))
+            .map(|s| s.name.as_str())
+            .collect()
     }
 }
 
@@ -169,7 +192,10 @@ pub fn anchor_fact(content: &str, explicit: &[String], checkout: &Checkout) -> A
                     out.anchors.push(anchor);
                 }
             }
-            Err(why) if c.strong => out.skipped.push(Skipped { name: c.name, why }),
+            // One report line per name.
+            Err(why) if c.strong && !out.skipped.iter().any(|s| s.name == c.name) => {
+                out.skipped.push(Skipped { name: c.name, why })
+            }
             Err(_) => {}
         }
     }
@@ -196,13 +222,15 @@ fn candidates(content: &str, explicit: &[String]) -> (Vec<Candidate>, Vec<String
         let (name, file) = spec.split_once('@').map_or((spec.as_str(), None), |(n, f)| (n, Some(f.to_string())));
         found.extend(code_name(name, true, file));
     }
+    // The text's candidates; explicit ones are kept whatever their name.
+    let mut written = Vec::new();
     for (i, part) in content.split('`').enumerate() {
         if i % 2 == 1 {
             let code = part.trim();
             if is_file_like(code) {
                 cited.push(code.to_string());
             } else {
-                found.extend(code_name(code.split('(').next().unwrap_or(code), true, None));
+                written.extend(code_name(code.split('(').next().unwrap_or(code), true, None));
             }
             continue;
         }
@@ -213,10 +241,11 @@ fn candidates(content: &str, explicit: &[String]) -> (Vec<Candidate>, Vec<String
             }
             let strong = is_called(part, &token) || token.contains("::");
             if strong || looks_like_name(&token) {
-                found.extend(code_name(&token, strong, None).filter(|c| strong || c.name.chars().count() >= MIN_PROSE_NAME_CHARS));
+                written.extend(code_name(&token, strong, None).filter(|c| strong || c.name.chars().count() >= MIN_PROSE_NAME_CHARS));
             }
         }
     }
+    found.extend(written.into_iter().filter(|c| !is_generic(c)));
     let mut unique: Vec<Candidate> = Vec::new();
     for c in found {
         match unique.iter_mut().find(|u| (&u.name, &u.qualifier, &u.file) == (&c.name, &c.qualifier, &c.file)) {
@@ -225,6 +254,14 @@ fn candidates(content: &str, explicit: &[String]) -> (Vec<Candidate>, Vec<String
         }
     }
     (unique, cited)
+}
+
+/// A plain short lowercase word with neither qualifier nor file: see [`MAX_GENERIC_WORD_CHARS`].
+fn is_generic(c: &Candidate) -> bool {
+    c.qualifier.is_none()
+        && c.file.is_none()
+        && c.name.len() <= MAX_GENERIC_WORD_CHARS
+        && c.name.bytes().all(|b| b.is_ascii_lowercase())
 }
 
 /// Whether `text` calls `token` itself: `token(` not preceded by a name character or a qualifier
@@ -305,7 +342,7 @@ fn resolve(checkout: &Checkout, c: &Candidate, cited: &[String]) -> Result<Ancho
             _ => Ok(symbol_anchor(&c.name, &file.path, hashes[0])),
         },
         _ if total > 1 => Err(Skip::Ambiguous(total)),
-        _ if !sites.is_empty() => Err(Skip::NotASymbol),
+        _ if !sites.is_empty() => Err(Skip::OtherQualifier),
         _ => cited_lines(checkout, &c.name, cited).ok_or(match scan {
             None => Skip::NoGit,
             Some(sc) if sc.capped => Skip::ScanCapped,
@@ -490,8 +527,8 @@ mod tests {
         assert_eq!(names("call consolidate() first"), vec![("consolidate".into(), None, true)]);
         assert_eq!(names("Registry::memory_key shares memory"), vec![("memory_key".into(), Some("Registry".into()), true)]);
         assert_eq!(names("uses memory_key"), vec![("memory_key".into(), None, false)]);
-        assert_eq!(names("`handle(x, y)` and `git status --porcelain`"), vec![("handle".into(), None, true)]);
-        assert_eq!(names("`self.store` and `crate::store`"), vec![("store".into(), None, true)]);
+        assert_eq!(names("`handle_query(x, y)` and `git status --porcelain`"), vec![("handle_query".into(), None, true)]);
+        assert_eq!(names("`self.storage` and `crate::storage`"), vec![("storage".into(), None, true)]);
     }
 
     #[test]
@@ -512,6 +549,27 @@ mod tests {
         let (found, _) = candidates("`b`", &["LIMIT@src/f.rs".into(), "b".into()]);
         assert_eq!(found[0], Candidate { name: "LIMIT".into(), qualifier: None, file: Some("src/f.rs".into()), strong: true });
         assert_eq!(found.len(), 2, "`b` repeats the explicit b");
+    }
+
+    #[test]
+    fn short_plain_words_need_a_qualifier_or_a_file() {
+        assert_eq!(names("`create` then `find` and `if`"), vec![]);
+        assert_eq!(names("call create() first"), vec![]);
+        assert_eq!(names("`Store::create` and `consolidate`"), vec![("create".into(), Some("Store".into()), true), ("consolidate".into(), None, true)]);
+        assert_eq!(names("`createUser` and `find_all`").len(), 2, "names written like code are kept");
+        let (found, _) = candidates("`create`", &["create".into(), "find@src/a.rs".into()]);
+        assert_eq!(found.len(), 2, "explicit anchors are kept");
+        assert!(candidates("`create`", &["not a name!".into()]).0.is_empty(), "an unusable explicit spec lets no plain word through");
+    }
+
+    #[test]
+    fn missing_names_are_the_code_like_ones_not_found() {
+        let skip = |name: &str, why| Skipped { name: name.into(), why };
+        let a = Anchoring {
+            anchors: vec![],
+            skipped: vec![skip("increment_recall", Skip::NotASymbol), skip("Number", Skip::NotASymbol), skip("handle", Skip::Ambiguous(2)), skip("fetch_all", Skip::OtherQualifier)],
+        };
+        assert_eq!(a.missing(), ["increment_recall"]);
     }
 
     #[test]

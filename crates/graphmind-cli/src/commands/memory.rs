@@ -155,12 +155,22 @@ pub fn anchor_backfill(slug: Option<&str>, dry_run: bool) {
         std::process::exit(1);
     };
     let found: Vec<_> = facts.iter().map(|e| (e.id.clone(), anchor_fact(&e.content, &[], &checkout))).collect();
+    let mut missing = Vec::new();
     for (id, anchoring) in &found {
+        let short = id.get(..8).unwrap_or(id);
         let report = anchoring.report(hint);
         if !report.is_empty() {
-            println!("{}", id.get(..8).unwrap_or(id).dimmed());
+            println!("{}", short.dimmed());
             report.iter().for_each(|line| println!("  {line}"));
         }
+        let names = anchoring.missing();
+        if !names.is_empty() && checkout.has_graph() {
+            missing.push(format!("  {short} {}", names.join(", ")));
+        }
+    }
+    if !missing.is_empty() {
+        println!("{} {} fact(s) cite code not found in this checkout (renamed or removed?):", "!".yellow(), missing.len());
+        missing.iter().for_each(|line| println!("{line}"));
     }
     let anchored: Vec<(String, Vec<_>)> =
         found.into_iter().filter(|(_, a)| !a.anchors.is_empty()).map(|(id, a)| (id, a.anchors)).collect();

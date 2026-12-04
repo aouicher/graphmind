@@ -46,3 +46,25 @@ fn a_changed_anchor_is_flagged_in_list_and_check_until_confirmed() {
     let shown = line.split("] ").nth(1).unwrap();
     assert!(shown.chars().count() <= 100 && !shown.contains("(cut"), "{shown}");
 }
+
+#[test]
+fn backfill_lists_the_facts_whose_code_is_not_found_and_stays_quiet_on_plain_words() {
+    let env = CliTestEnv::new();
+    let project = env.home.path().join("proj");
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    std::fs::write(project.join("src/lib.rs"), SOURCE).unwrap();
+    // A git checkout, so a name missing from it is "not found" rather than "nothing to scan".
+    let init = std::process::Command::new("git").arg("-C").arg(&project).args(["init", "-q"]).env("HOME", env.home.path()).output().unwrap();
+    assert!(init.status.success(), "{init:?}");
+    env.run_ok(&["register", project.to_str().unwrap(), "--slug", "anchored"]);
+    env.run_ok(&["build", "anchored"]);
+
+    let added = env.run_ok(&["memory", "add", "`increment_recall` bumps `create` and `if` counts", "--slug", "anchored"]);
+    assert!(added.contains("Not anchored: increment_recall"), "{added}");
+    assert!(!added.contains("Not anchored: create") && !added.contains("Not anchored: if"), "plain words stay quiet: {added}");
+    let id = added.split("Memory added: ").nth(1).unwrap()[..8].to_string();
+
+    let dry = env.run_ok(&["memory", "anchor", "--backfill", "--dry-run", "--slug", "anchored"]);
+    assert!(dry.contains("1 fact(s) cite code not found in this checkout"), "{dry}");
+    assert!(dry.contains(&format!("  {id} increment_recall")), "{dry}");
+}
