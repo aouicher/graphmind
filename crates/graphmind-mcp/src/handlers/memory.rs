@@ -1,10 +1,13 @@
 use graphmind_embeddings::search::reindex_memory;
+use graphmind_memory::anchoring::{anchor_fact, Checkout};
+use graphmind_memory::anchors::Anchor;
 use graphmind_memory::search::search as memory_search;
 use graphmind_memory::store::{AddOptions, MemorySource, MemoryStore, MemoryType, default_ttl_for_type};
 use serde_json::Value;
+use std::path::Path;
 
 use crate::formatting::{err_text, text_content};
-use crate::graph_helpers::explicit_project;
+use crate::graph_helpers::{explicit_project, resolve_project};
 use crate::search_helpers::load_embed_engine;
 
 /// The key the `project` argument's memory is stored under: the primary project's for a
@@ -140,6 +143,31 @@ pub(crate) fn handle_memory_update(args: &Value) -> Value {
     }
 }
 
+/// The checkout the facts this call saves are anchored against: the project the graph tools would
+/// answer from (never `memory_project`, which gives a memory key, not a directory). `None` when
+/// the facts are global or saved without `project=` (they land in the global file, about no one
+/// checkout), or when no project resolves.
+fn anchor_checkout(args: &Value, project: &Option<String>, global: bool) -> Option<Checkout> {
+    if global || project.is_none() {
+        return None;
+    }
+    let proj = resolve_project(args.get("project").and_then(Value::as_str)).ok()?;
+    Some(Checkout::open(Path::new(&proj.path), &graphmind_config::paths::graph_db_path(&proj.slug)))
+}
+
+/// The anchors of a fact saved here, with the report lines to show after it.
+fn anchor(checkout: Option<&Checkout>, content: &str, explicit: &[String]) -> (Vec<Anchor>, Vec<String>) {
+    let Some(checkout) = checkout else { return (Vec::new(), Vec::new()) };
+    let anchoring = anchor_fact(content, explicit, checkout);
+    let report = anchoring.report(|name| format!("anchors=[\"{name}@<file>\"]"));
+    (anchoring.anchors, report)
+}
+
+/// The strings of an array argument (`tags`, `anchors`), none when absent.
+fn strings(v: Option<&Value>) -> Vec<String> {
+    v.and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default()
+}
+
 pub(crate) fn handle_memory_add(args: &Value) -> Value {
     let content = match args.get("content").and_then(|v| v.as_str()) {
         Some(c) => c,
@@ -150,15 +178,7 @@ pub(crate) fn handle_memory_add(args: &Value) -> Value {
         Err(e) => return e,
     };
     let global = args.get("global").and_then(|v| v.as_bool()).unwrap_or(false);
-    let tags: Vec<String> = args
-        .get("tags")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(String::from))
-                .collect()
-        })
-        .unwrap_or_default();
+    let tags = strings(args.get("tags"));
 
     let entry_type_str = args.get("type").and_then(|v| v.as_str()).unwrap_or("context");
     let entry_type = match entry_type_str.parse::<MemoryType>() {
@@ -169,6 +189,7 @@ pub(crate) fn handle_memory_add(args: &Value) -> Value {
     let priority = args.get("priority").and_then(|v| v.as_bool()).unwrap_or(false);
 
     let ttl_days = default_ttl_for_type(&entry_type);
+    let (anchors, report) = anchor(anchor_checkout(args, &project, global).as_ref(), content, &strings(args.get("anchors")));
     let store = MemoryStore::new(&graphmind_config::paths::memory_dir());
     let entry = match store.add(
         content,
@@ -181,6 +202,7 @@ pub(crate) fn handle_memory_add(args: &Value) -> Value {
             ttl_days,
             confidence: 1.0,
             source: MemorySource::Manual,
+            anchors,
         },
     ) {
         Ok(entry) => entry,
@@ -193,10 +215,8 @@ pub(crate) fn handle_memory_add(args: &Value) -> Value {
     }
 
     let prio_str = if priority { " ★priority" } else { "" };
-    text_content(&format!(
-        "✓ Saved to memory (id: {}, type: {}{})",
-        entry.id, entry_type_str, prio_str
-    ))
+    let saved = format!("✓ Saved to memory (id: {}, type: {}{})", entry.id, entry_type_str, prio_str);
+    text_content(&std::iter::once(saved).chain(report).collect::<Vec<_>>().join("\n"))
 }
 
 /// gm_session_analyze — batch save multiple facts with dedup.
@@ -226,6 +246,8 @@ pub(crate) fn handle_session_analyze(args: &Value) -> Value {
     let emb_db_path = graphmind_config::paths::memory_embedding_db_path();
     let engine = load_embed_engine();
 
+    let checkout = anchor_checkout(args, &project, global);
+
     let mut saved = 0usize;
     let mut skipped = 0usize;
     let mut saved_ids: Vec<String> = Vec::new();
@@ -252,10 +274,9 @@ pub(crate) fn handle_session_analyze(args: &Value) -> Value {
         let type_str = fact.get("type").and_then(|v| v.as_str()).unwrap_or("context");
         let Ok(entry_type) = type_str.parse::<MemoryType>() else { continue }; // checked above
         let priority = fact.get("priority").and_then(|v| v.as_bool()).unwrap_or(false);
-        let tags: Vec<String> = fact.get("tags").and_then(|v| v.as_array())
-            .map(|arr| arr.iter().filter_map(|v| v.as_str().map(String::from)).collect())
-            .unwrap_or_default();
+        let tags = strings(fact.get("tags"));
         let ttl_days = default_ttl_for_type(&entry_type);
+        let (anchors, report) = anchor(checkout.as_ref(), content, &strings(fact.get("anchors")));
 
         let entry = match store.add(content, AddOptions {
             project: project.clone(),
@@ -266,6 +287,7 @@ pub(crate) fn handle_session_analyze(args: &Value) -> Value {
             ttl_days,
             confidence: 1.0,
             source: MemorySource::Consolidate,
+            anchors,
         }) {
             Ok(entry) => entry,
             Err(e) => return err_text(&e.to_string()),
@@ -276,7 +298,8 @@ pub(crate) fn handle_session_analyze(args: &Value) -> Value {
             reindex_memory(&emb_db_path, eng.as_ref(), &entry.id, content);
         }
 
-        saved_ids.push(format!("{} [{}]", &entry.id[..8], type_str));
+        saved_ids.push(format!("  + {} [{}]", entry.id.get(..8).unwrap_or(&entry.id), type_str));
+        saved_ids.extend(report.iter().map(|line| format!("    {line}")));
         saved += 1;
     }
 
@@ -284,7 +307,7 @@ pub(crate) fn handle_session_analyze(args: &Value) -> Value {
         "✓ Session analyzed: {} saved, {} skipped (duplicates)\n{}",
         saved,
         skipped,
-        saved_ids.iter().map(|s| format!("  + {s}")).collect::<Vec<_>>().join("\n")
+        saved_ids.join("\n")
     ))
 }
 

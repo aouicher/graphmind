@@ -249,6 +249,8 @@ pub struct AddOptions {
     pub ttl_days: Option<u32>,
     pub confidence: f32,
     pub source: MemorySource,
+    /// Code the fact depends on (see `anchoring::anchor_fact`).
+    pub anchors: Vec<crate::anchors::Anchor>,
 }
 
 impl Default for AddOptions {
@@ -262,6 +264,7 @@ impl Default for AddOptions {
             ttl_days: None,
             confidence: 1.0,
             source: MemorySource::Manual,
+            anchors: Vec::new(),
         }
     }
 }
@@ -321,7 +324,7 @@ impl MemoryStore {
             expires_at,
             promoted: false,
             demoted: false,
-            anchors: Vec::new(),
+            anchors: options.anchors,
         };
 
         // Under the lock: an append between another process's read and its rename (recall
@@ -445,6 +448,24 @@ impl MemoryStore {
                 (Ok(entry.clone()), true)
             }
             None => (Err(MemoryError::NotFound), false),
+        })
+        .unwrap_or(Err(MemoryError::NotWritten))
+    }
+
+    /// Set the anchors of entries in `project`'s file, `(full id, anchors)` each, in one rewrite.
+    /// Only entries that have none are filled: anchors accepted since are never overwritten.
+    /// Returns how many entries were changed.
+    pub fn set_anchors(&self, project: &str, anchors: Vec<(String, Vec<crate::anchors::Anchor>)>) -> Result<usize, MemoryError> {
+        let path = self.project_path(project)?;
+        self.update_file(&path, |entries| {
+            let mut changed = 0;
+            for (id, list) in anchors {
+                if let Some(entry) = entries.iter_mut().find(|e| e.id == id && e.anchors.is_empty()) {
+                    entry.anchors = list;
+                    changed += 1;
+                }
+            }
+            (Ok(changed), changed > 0)
         })
         .unwrap_or(Err(MemoryError::NotWritten))
     }

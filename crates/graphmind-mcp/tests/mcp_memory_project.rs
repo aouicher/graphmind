@@ -145,3 +145,39 @@ fn other_memory_tools_refuse_a_project_that_is_not_registered() {
     }
     assert_eq!(home.files(), before);
 }
+
+#[test]
+fn memory_add_anchors_project_facts_and_reports_it_after_the_saved_line() {
+    let home = setup();
+    std::fs::create_dir_all(home.project.join("src")).unwrap();
+    std::fs::write(home.project.join("src/store.rs"), "pub const LIMIT: usize = 5;\n\npub fn handle_query(n: usize) -> usize {\n    n.min(LIMIT)\n}\n").unwrap();
+    let db = graphmind_config::paths::graph_db_path(SLUG);
+    std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let cache = home.dir.path().join("cache");
+    let mut builder = graphmind_db::builder::GraphBuilder::new(db.to_str().unwrap(), cache.to_str().unwrap());
+    builder.build(home.project.to_str().unwrap(), &graphmind_db::builder::BuildOptions { full: true, ..Default::default() });
+
+    let resp = dispatch_tool(
+        "gm_memory_add",
+        &json!({ "content": "`handle_query` caps results", "project": SLUG, "anchors": ["LIMIT@src/store.rs"] }),
+    );
+    let lines: Vec<String> = text(&resp).lines().map(String::from).collect();
+    assert!(lines[0].starts_with("✓ Saved to memory (id: "), "{lines:?}");
+    assert_eq!(lines[1..], ["Anchored: LIMIT (src/store.rs, lines), handle_query (src/store.rs)".to_string()]);
+    let scoped = std::fs::read_to_string(home.memory_dir().join(format!("{SLUG}.jsonl"))).unwrap();
+    assert!(scoped.contains(r#""anchors":[{"symbol":"LIMIT","file":"src/store.rs","line":true"#), "{scoped}");
+
+    // No code named: the response is the one line it always was, and nothing is stored.
+    let resp = dispatch_tool("gm_memory_add", &json!({ "content": "plain prose fact", "project": SLUG }));
+    assert_eq!(text(&resp).lines().count(), 1, "{}", text(&resp));
+
+    // Saved without `project=`, a fact lands in the global file and is not anchored either.
+    let resp = dispatch_tool("gm_memory_add", &json!({ "content": "`handle_query` without a project" }));
+    assert_eq!(text(&resp).lines().count(), 1, "{}", text(&resp));
+
+    // A global fact is never anchored, even when it names code.
+    let resp = dispatch_tool("gm_memory_add", &json!({ "content": "`handle_query` everywhere", "global": true }));
+    assert_eq!(text(&resp).lines().count(), 1, "{}", text(&resp));
+    let global = std::fs::read_to_string(home.memory_dir().join("global.jsonl")).unwrap();
+    assert!(!global.contains("anchors"), "{global}");
+}

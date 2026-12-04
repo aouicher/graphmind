@@ -1,11 +1,13 @@
 use graphmind_config::{paths, Registry};
 use super::resolve_project_slug;
 use colored::Colorize;
+use graphmind_memory::anchoring::{anchor_fact, Checkout};
 use graphmind_memory::consolidate::{self, Policy, Report};
 use graphmind_memory::search::search as memory_search;
 use graphmind_memory::store::{
     AddOptions, MemoryError, MemorySource, MemoryStore, MemoryType, MemoryUpdate, default_ttl_for_type,
 };
+use std::path::Path;
 
 fn get_store() -> MemoryStore {
     MemoryStore::new(&paths::memory_dir())
@@ -25,7 +27,19 @@ fn parse_memory_type(s: &str) -> MemoryType {
     })
 }
 
-pub fn add(content: &str, slug: Option<&str>, global: bool, tags: &[String], entry_type: &str, priority: bool) {
+/// The checkout of `slug` (else the working directory's project), the one facts saved here are
+/// anchored against, with its graph once built; `None` when no project resolves.
+fn checkout(slug: Option<&str>) -> Option<Checkout> {
+    let p = resolve_project_slug(&[slug]).and_then(|s| Registry::get(&s))?;
+    Some(Checkout::open(Path::new(&p.path), &paths::graph_db_path(&p.slug)))
+}
+
+/// The surface's spelling of an explicit anchor, for the report.
+fn hint(name: &str) -> String {
+    format!("--anchor {name}@<file>")
+}
+
+pub fn add(content: &str, slug: Option<&str>, global: bool, tags: &[String], entry_type: &str, priority: bool, anchors: &[String]) {
     let store = get_store();
     let mem_type = parse_memory_type(entry_type);
     let ttl_days = default_ttl_for_type(&mem_type);
@@ -45,6 +59,15 @@ pub fn add(content: &str, slug: Option<&str>, global: bool, tags: &[String], ent
         }
     };
 
+    // A global fact is never anchored: it is not about one checkout's code.
+    let (anchors, report) = match checkout(slug).filter(|_| !global) {
+        Some(c) => {
+            let a = anchor_fact(content, anchors, &c);
+            let report = a.report(hint);
+            (a.anchors, report)
+        }
+        None => (Vec::new(), Vec::new()),
+    };
     let entry = store.add(
         content,
         AddOptions {
@@ -56,6 +79,7 @@ pub fn add(content: &str, slug: Option<&str>, global: bool, tags: &[String], ent
             ttl_days,
             confidence: 1.0,
             source: MemorySource::Manual,
+            anchors,
         },
     )
     .unwrap_or_else(|e| {
@@ -71,6 +95,56 @@ pub fn add(content: &str, slug: Option<&str>, global: bool, tags: &[String], ent
         entry_type,
         prio_str
     );
+    for line in report {
+        println!("  {line}");
+    }
+}
+
+/// `memory anchor --backfill`: anchor the project's facts that have no anchors yet on its code as
+/// it is now. A fact that is already wrong gets a matching fingerprint: only later drift is caught.
+/// Facts are those of the project's memory key (shared by a worktree and its primary checkout);
+/// they are anchored against the checkout resolved from `--slug` or the working directory, so run
+/// it from the checkout whose code the facts describe.
+pub fn anchor_backfill(slug: Option<&str>, dry_run: bool) {
+    let Some(project) = resolve_memory_project(slug) else {
+        eprintln!("{} No project specified and none could be resolved. Pass --slug <project> (see `graphmind list`).", "Error:".red().bold());
+        std::process::exit(1);
+    };
+    let store = get_store();
+    let facts: Vec<_> = store
+        .list(Some(&project))
+        .into_iter()
+        .filter(|e| !e.global && e.project.as_deref() == Some(project.as_str()) && e.anchors.is_empty())
+        .collect();
+    let Some(checkout) = checkout(slug) else {
+        eprintln!("{} No checkout resolved to anchor against. Pass --slug <project>.", "Error:".red().bold());
+        std::process::exit(1);
+    };
+    let found: Vec<_> = facts.iter().map(|e| (e.id.clone(), anchor_fact(&e.content, &[], &checkout))).collect();
+    for (id, anchoring) in &found {
+        let report = anchoring.report(hint);
+        if !report.is_empty() {
+            println!("{}", id.get(..8).unwrap_or(id).dimmed());
+            report.iter().for_each(|line| println!("  {line}"));
+        }
+    }
+    let anchored: Vec<(String, Vec<_>)> =
+        found.into_iter().filter(|(_, a)| !a.anchors.is_empty()).map(|(id, a)| (id, a.anchors)).collect();
+    let total: usize = anchored.iter().map(|(_, a)| a.len()).sum();
+    let summary = format!("{} of {} facts anchored ({total} anchors)", anchored.len(), facts.len());
+    if dry_run {
+        println!("{summary}; dry run, nothing written");
+    } else if anchored.is_empty() {
+        println!("{summary}");
+    } else {
+        match store.set_anchors(&project, anchored) {
+            Ok(n) => println!("{} {summary}; {n} written", "OK".green().bold()),
+            Err(e) => {
+                eprintln!("{} {e}", "Error:".red().bold());
+                std::process::exit(1);
+            }
+        }
+    }
 }
 
 /// `no_recall`: don't count this as a recall. Automatic searches (the prompt hook) pass it, so
