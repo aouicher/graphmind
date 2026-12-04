@@ -1,9 +1,12 @@
 use graphmind_config::ProjectConfig;
 use graphmind_db::queries::GraphQueries;
 use graphmind_db::schema::init_database;
+use graphmind_memory::anchoring::Checkout;
+use graphmind_memory::recall;
+use graphmind_memory::store::MemoryEntry;
 use serde_json::{json, Value};
 
-use crate::formatting::{cap_text, compact_symbol_line, err_text, json_text, push_source, text_content, LIMIT_EDGES, LIMIT_MATCHES, MAX_TEXT_BYTES};
+use crate::formatting::{cap_text, compact_symbol_line, err_text, json_text, one_line, push_source, text_content, LIMIT_EDGES, LIMIT_MATCHES, MAX_TEXT_BYTES};
 use graphmind_db::paths::is_test_or_doc;
 
 pub(crate) fn with_graph<F>(args: &Value, f: F) -> Value
@@ -252,7 +255,20 @@ pub(crate) struct SymbolQueryOptions<'a> {
     pub format: &'a str,
     /// How many matching definitions to show; the rest are only counted.
     pub max_matches: usize,
+    /// The project's facts, to show those anchored on a single definition.
+    pub memory: Option<MemoryContext<'a>>,
 }
+
+/// The facts of one project and the checkout their anchors are judged against.
+pub(crate) struct MemoryContext<'a> {
+    pub entries: &'a [MemoryEntry],
+    pub key: &'a str,
+    pub checkout: &'a Checkout,
+}
+
+/// Facts shown under a single definition, and the length of each.
+const MEMORY_FACTS: usize = 3;
+const MEMORY_FACT_CHARS: usize = 160;
 
 
 impl<'a> Default for SymbolQueryOptions<'a> {
@@ -265,6 +281,7 @@ impl<'a> Default for SymbolQueryOptions<'a> {
             include_content: false,
             format: "compact",
             max_matches: LIMIT_MATCHES,
+            memory: None,
         }
     }
 }
@@ -316,6 +333,29 @@ pub(crate) fn symbol_query_text(gq: &GraphQueries, slug: &str, symbol: &str, opt
     collect_answer(gq, symbol, opts).map(|a| answer_text(slug, symbol, opts, &a))
 }
 
+/// `Memory (n):` and the facts anchored on the definition, when the answer is one definition: the
+/// decisions to read before changing it, flagged like a recalled fact when its code changed. Kept
+/// next to the definition, ahead of the edges the size cap cuts from.
+fn push_memory(lines: &mut Vec<String>, opts: &SymbolQueryOptions<'_>, a: &SymbolAnswer) {
+    // One shown definition and no hidden match: the name is not ambiguous.
+    let (Some(m), [d], 1) = (&opts.memory, a.definitions.as_slice(), a.total_matches) else { return };
+    let field = |k: &str| d.get(k).and_then(|v| v.as_str()).unwrap_or_default();
+    let all = recall::facts_on_symbol(m.entries, m.key, field("name"), field("file"));
+    if all.is_empty() {
+        return;
+    }
+    let facts = &all[..all.len().min(MEMORY_FACTS)];
+    let suffixes = recall::suffixes_in(facts.iter().copied(), m.checkout, m.key);
+    let more = if all.len() > facts.len() { format!(" of {}; gm_memory_search for the rest", all.len()) } else { String::new() };
+    lines.push(format!("\nMemory ({}{more}):", facts.len()));
+    for e in facts {
+        let suffix = suffixes.get(&e.id).map_or("", String::as_str);
+        // A fact is data written by anyone: no control character may reach the answer.
+        let text: String = one_line(&e.content, MEMORY_FACT_CHARS).chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+        lines.push(format!("  [{}] {text}{suffix} ({})", e.entry_type, e.id.get(..8).unwrap_or(&e.id)));
+    }
+}
+
 fn answer_text(slug: &str, symbol: &str, opts: &SymbolQueryOptions<'_>, a: &SymbolAnswer) -> String {
     let (limit, offset) = (opts.limit, opts.offset);
     let hidden_matches = a.total_matches - a.definitions.len();
@@ -331,6 +371,7 @@ fn answer_text(slug: &str, symbol: &str, opts: &SymbolQueryOptions<'_>, a: &Symb
             push_source(&mut lines, d.get("content").and_then(|v| v.as_str()));
         }
     }
+    push_memory(&mut lines, opts, a);
     let sections = [
         ("Callers", &a.call_callers, offset),
         ("Imported by", &a.import_callers, 0),

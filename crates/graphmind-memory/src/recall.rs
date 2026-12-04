@@ -149,12 +149,26 @@ pub fn suffixes<'a>(
         return HashMap::new();
     }
     let Some((checkout, key)) = open() else { return HashMap::new() };
+    suffixes_in(anchored, &checkout, &key)
+}
+
+/// As [`suffixes`], for a checkout already open under memory key `key`.
+pub fn suffixes_in<'a>(entries: impl IntoIterator<Item = &'a MemoryEntry>, checkout: &Checkout, key: &str) -> HashMap<String, String> {
     let stale = stale_after();
-    anchored
+    entries
         .into_iter()
-        .filter(|e| e.belongs_to(&key))
-        .filter_map(|e| suffix(&judge_all(e, &checkout, stale)).map(|s| (e.id.clone(), s)))
+        .filter(|e| e.belongs_to(key))
+        .filter_map(|e| suffix(&judge_all(e, checkout, stale)).map(|s| (e.id.clone(), s)))
         .collect()
+}
+
+/// The facts of the project with memory key `key` that carry a symbol anchor on `symbol` defined in
+/// `file`, newest first. A line anchor says nothing about a definition.
+pub fn facts_on_symbol<'a>(entries: &'a [MemoryEntry], key: &str, symbol: &str, file: &str) -> Vec<&'a MemoryEntry> {
+    let on = |a: &Anchor| !a.line && a.symbol == symbol && a.file == file;
+    let mut facts: Vec<&MemoryEntry> = entries.iter().filter(|e| e.belongs_to(key) && e.anchors.iter().any(on)).collect();
+    facts.sort_by(|a, b| b.created.cmp(&a.created));
+    facts
 }
 
 #[cfg(test)]

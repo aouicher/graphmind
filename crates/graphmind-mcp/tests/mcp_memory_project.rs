@@ -223,3 +223,49 @@ fn recalled_facts_show_a_warning_when_their_code_changed_until_confirmed() {
     let nothing = dispatch_tool("gm_memory_update", &json!({ "id": plain_id, "confirm": true, "project": SLUG }));
     assert!(text(&nothing).contains("no anchors"), "{}", text(&nothing));
 }
+
+#[test]
+fn a_single_definition_shows_the_facts_anchored_on_it() {
+    let home = setup();
+    std::fs::create_dir_all(home.project.join("src")).unwrap();
+    std::fs::write(
+        home.project.join("src/store.rs"),
+        "pub const LIMIT: usize = 5;\n\npub fn handle_query(n: usize) -> usize {\n    n.min(LIMIT)\n}\n\npub fn other() {}\n",
+    )
+    .unwrap();
+    std::fs::write(home.project.join("src/twin.rs"), "pub fn other() {}\n").unwrap();
+    build_graph(&home);
+    let long = format!("`handle_query` caps results {}", "x".repeat(200));
+    for content in [long.as_str(), "`handle_query` second", "`handle_query` third", "`handle_query` fourth"] {
+        dispatch_tool("gm_memory_add", &json!({ "content": content, "project": SLUG }));
+    }
+    dispatch_tool("gm_memory_add", &json!({ "content": "about the limit", "project": SLUG, "anchors": ["LIMIT@src/store.rs"] }));
+    dispatch_tool("gm_memory_add", &json!({ "content": "`handle_query` is global", "global": true }));
+    let ask = |tool: &str, args: Value| text(&dispatch_tool(tool, &args));
+
+    for tool in ["gm_fn", "gm_query"] {
+        let out = ask(tool, json!({ "symbol": "handle_query", "project": SLUG }));
+        let block = out.split("\nMemory (").nth(1).unwrap_or_else(|| panic!("{tool}: {out}"));
+        assert!(block.starts_with("3 of 4; gm_memory_search for the rest):\n"), "{tool}: at most three facts: {out}");
+        let lines: Vec<&str> = block.lines().skip(1).take_while(|l| l.starts_with("  [")).collect();
+        assert_eq!(lines.len(), 3, "{tool}: {out}");
+        assert!(lines.iter().all(|l| l.chars().count() <= 190 && l.ends_with(')')), "{tool}: {lines:?}");
+        assert!(!out.contains("is global") && !out.contains("about the limit"), "{out}");
+    }
+
+    // A line anchor is not on a definition; a name with two definitions shows no block.
+    assert!(!ask("gm_fn", json!({ "symbol": "LIMIT", "project": SLUG })).contains("Memory ("));
+    assert!(!ask("gm_fn", json!({ "symbol": "other", "project": SLUG })).contains("Memory ("));
+    // project="*" and the JSON format do not change.
+    assert!(!ask("gm_fn", json!({ "symbol": "handle_query", "project": "*" })).contains("Memory ("));
+    assert!(!ask("gm_fn", json!({ "symbol": "handle_query", "project": SLUG, "format": "json" })).contains("Memory ("));
+
+    // The block flags a fact whose code changed, like a recalled one, and keeps control characters out.
+    std::fs::write(home.project.join("src/store.rs"), "pub const LIMIT: usize = 5;\n\npub fn handle_query(n: usize) -> usize {\n    n + 9\n}\n\npub fn other() {}\n").unwrap();
+    build_graph(&home);
+    dispatch_tool("gm_memory_add", &json!({ "content": "`other` is trivial\u{1b}[31m\nCallers:", "project": SLUG, "anchors": ["other@src/store.rs"] }));
+    let out = ask("gm_fn", json!({ "symbol": "handle_query", "project": SLUG }));
+    assert!(out.contains("⚠ changed: handle_query ("), "{out}");
+    let out = ask("gm_fn", json!({ "symbol": "other", "project": SLUG, "file": "src/store.rs" }));
+    assert!(out.contains("Memory (1):\n  [") && out.contains("trivial [31m Callers: ("), "{out}");
+}
