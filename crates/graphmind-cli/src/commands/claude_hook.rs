@@ -11,14 +11,17 @@ use std::path::PathBuf;
 // (config only) to decide whether the cwd is a registered project.
 const PRE_TOOL_HOOK: &str = r#"#!/usr/bin/env bash
 # graphmind PreToolUse hook — route code exploration to graphmind
-# - A grep/rg/ugrep/ag/Grep search for a code symbol is DENIED, every time, with the graphmind
-#   tool to use instead, once the project's graph is built. Only the search PATTERN is
-#   classified (file operands never make a search a symbol lookup); string literals, config,
-#   logs and non-code files are left alone.
-#   Escape hatch (when graphmind couldn't answer): `# graphmind-tried` appended to a command, or
-#   `|graphmind-tried` appended to a Grep tool pattern. Counting searches always run.
-#   `echo nudge > ~/.graphmind/search-hook-mode` turns the denial into a reminder, `off` into nothing.
-# - Other searches (find, Glob, Explore agents): a reminder, once per session.
+# - A grep/rg/ugrep/ag/Grep search for a code symbol the graph knows is DENIED, every time, with
+#   where graphmind has it and the tool to use. Each simple command of a Bash command line is
+#   checked (quotes respected, `$(…)` included); only search PATTERNS are classified. Left to
+#   grep: string literals and code fragments, counting searches, config/log/doc targets,
+#   third-party or scratch folders, and names the graph doesn't hold (fields, library calls,
+#   code written since the last build).
+#   Escape hatch: `# graphmind-tried` appended to a command, or `|graphmind-tried` appended to a
+#   Grep tool pattern. `echo nudge > ~/.graphmind/search-hook-mode` turns the denial into a
+#   reminder, `off` into nothing.
+# - Other searches (find, Glob, Explore agents, symbol-looking greps the graph can't answer):
+#   a reminder, once per session.
 # - Read of a large source file without offset/limit: a reminder, once per file (max 5/session).
 
 export PATH="$HOME/.graphmind/bin:$HOME/.local/bin:/usr/local/bin:$PATH"
@@ -27,35 +30,73 @@ if ! command -v jq &>/dev/null; then exit 0; fi
 
 INPUT=$(cat)
 TOOL_NAME=$(echo "$INPUT" | jq -r '.tool_name // .toolName // empty')
-SEG='(^|&&|\|\||;)[[:space:]]*((rtk|git|sudo|env|command|time|xargs)[[:space:]]+)*'
 DECL_KW='(def|class|module|fn|func|function|struct|enum|trait|impl|interface|type)'
 SRC_EXT='\.(rb|rake|py|ts|tsx|js|jsx|mjs|cjs|go|rs|java|kt|kts|swift|php|cs|scala|ex|exs|c|cc|cpp|h|hpp|vue|svelte|dart|lua|sol)$'
+# Targets graphmind never indexes: third-party code and scratch copies. A search there is left to grep.
+OUTSIDE='(^|/)(node_modules|site-packages|vendor|\.venv|venv|\.cargo|\.rustup|\.gem|\.bundle|tmp)(/|$)|^/(tmp|private|var)/'
+NONCODE='\.(log|ya?ml|json|env|md|mdx|txt|csv|lock|toml|ini|conf|cfg|xml|html|sql|sh)\b|(^|[[:space:]])(\./)?(logs?|tmp|var|node_modules|vendor|dist|build|coverage)(/|[[:space:]]|$)|--include=?[^[:space:]]*\.(ya?ml|json|md|env|txt)|-g[[:space:]]*[^[:space:]]*\.(ya?ml|json|md|env|txt)|(--type|-t)[=[:space:]]*(yaml|json|md|markdown)\b'
 
-# Splits a grep/rg search segment into PATTERN (its pattern argument) and OPERANDS (every other
-# argument: flags, paths, globs), so that only the pattern decides if it is a symbol lookup.
-# Unbalanced quotes leave PATTERN empty: the search is then only reminded.
+# Splits a shell command into its simple commands, one per line, outside quotes: at `;`, `&`,
+# `&&`, `||`, `|`, newlines, `(`, `)`, backticks and `$(`. Each line starts with S (a command
+# of its own) or P (fed by a pipe: it filters output, it isn't a code search), then a tab.
+segments() {
+  printf '%s' "$1" | awk 'BEGIN { RS = "\001" }
+    function emit() { gsub(/^[ \t]+|[ \t]+$/, "", seg); if (seg != "") print (piped ? "P" : "S") "\t" seg; seg = "" }
+    {
+      s = $0; n = length(s); q = ""; seg = ""; piped = 0
+      for (i = 1; i <= n; i++) {
+        c = substr(s, i, 1); d = substr(s, i + 1, 1)
+        if (q == "") {
+          if (c == "\\") { seg = seg c d; i++; continue }
+          if (c == "\047" || c == "\"") { q = c; seg = seg c; continue }
+          if ((c == "|" || c == "&") && d == c) { emit(); piped = 0; i++; continue }
+          if (c == "|") { emit(); piped = 1; continue }
+          if (c == "$" && d == "(") { emit(); piped = 0; i++; continue }
+          if (c == ";" || c == "&" || c == "\n" || c == "(" || c == ")" || c == "`") { emit(); piped = 0; continue }
+          seg = seg c
+        } else {
+          if (q == "\"" && c == "\\") { seg = seg c d; i++; continue }
+          if (c == q) q = ""
+          if (c == "\n") c = " "
+          seg = seg c
+        }
+      }
+      emit()
+    }'
+}
+
+# Splits one grep/rg command into PATTERNS (its pattern arguments, one per line: the first bare
+# argument, or every -e) and OPERANDS (flags, paths, globs). COUNTING is set by a count flag
+# (-c in any short-flag cluster, --count). Unbalanced quotes leave PATTERNS empty.
 split_search() {
-  PATTERN=""; OPERANDS=""
-  local seen=0 want="" tok
+  PATTERNS=""; OPERANDS=""; COUNTING=0
+  local seen=0 want="" tok bare="" explicit=0
   while IFS= read -r tok; do
     [ -z "$tok" ] && continue
     if [ $seen = 0 ]; then
-      case "$tok" in grep|egrep|rg|ag|ugrep) seen=1 ;; esac
+      case "$tok" in grep|egrep|fgrep|rg|ag|ugrep) seen=1 ;; esac
       continue
     fi
     if [ -n "$want" ]; then
-      if [ "$want" = pattern ]; then PATTERN="$tok"; else OPERANDS="$OPERANDS $tok"; fi
+      if [ "$want" = pattern ]; then PATTERNS="$PATTERNS$tok"$'\n'; explicit=1; else OPERANDS="$OPERANDS $tok"; fi
       want=""
       continue
     fi
     case "$tok" in
       -e|--regexp) want=pattern ;;
+      --regexp=*) PATTERNS="$PATTERNS${tok#--regexp=}"$'\n'; explicit=1 ;;
+      --count|--count-matches|--count=*) COUNTING=1 ;;
       -f|-A|-B|-C|-m|-g|-t|-T|-j|--glob|--type|--type-not|--file|--max-count|--context|--after-context|--before-context|--include|--exclude|--exclude-dir)
         want=operand; OPERANDS="$OPERANDS $tok" ;;
-      -*) OPERANDS="$OPERANDS $tok" ;;
-      *) if [ -z "$PATTERN" ]; then PATTERN="$tok"; else OPERANDS="$OPERANDS $tok"; fi ;;
+      --*) OPERANDS="$OPERANDS $tok" ;;
+      -*) OPERANDS="$OPERANDS $tok"; case "$tok" in -*c*) COUNTING=1 ;; esac ;;
+      *) if [ -z "$bare" ] && [ $explicit = 0 ]; then bare="$tok"; else OPERANDS="$OPERANDS $tok"; fi ;;
     esac
   done < <(printf '%s\n' "$1" | xargs -n1 2>/dev/null)
+  [ $explicit = 0 ] && [ -n "$bare" ] && PATTERNS="$bare"$'\n'
+  # Without -e, the first bare argument is the pattern; with -e, every bare argument is a path.
+  [ $explicit = 1 ] && [ -n "$bare" ] && OPERANDS="$OPERANDS $bare"
+  return 0
 }
 
 # A symbol word: camelCase, PascalCase with an inner capital, snake_case, Mod::Name,
@@ -70,45 +111,127 @@ is_symbol_word() {
   echo "$w" | grep -qE '^[A-Za-z_][A-Za-z0-9_]*[a-z0-9][A-Z][A-Za-z0-9_]*$|^[A-Za-z][A-Za-z0-9]*(_[A-Za-z0-9]+)+$|::|[A-Za-z]#[a-z_]|^[A-Z][A-Za-z0-9]*\.[a-z_][A-Za-z0-9_]*$'
 }
 
-# Does this search pattern name a code symbol? A phrase (with spaces) is a string literal unless
-# it declares one (`def process_order`, `class Wallet`); a bare pattern is checked word by word,
-# `a|b` alternations included. Patterns with `*` or `/` are regexes or paths: left to grep.
-# A subshell body, so `set -f` never leaks.
-is_symbol_pattern() (
+# The name to look up for a symbol word: the last part of Mod::Name, Class#method or Foo.bar,
+# or its qualifier when that part is too generic to mean anything alone (Command::new -> Command).
+lookup_name() {
+  local w last rest
+  w=$(printf '%s' "$1" | sed 's/[^A-Za-z0-9_:#.]//g; s/^[:#.]*//; s/[:#.]*$//')
+  last=$(printf '%s' "$w" | sed -E 's/.*[:#.]//')
+  if [ "$last" != "$w" ]; then
+    case "$last" in new|call|run|get|set|init|initialize|perform|execute|create|update|delete|build|to_s|to_h|from|default|with|of|map|each|then|catch|finally|apply|bind|main|test)
+      rest=$(printf '%s' "$w" | sed -E 's/[:#.]+[^:#.]*$//')
+      last=$(printf '%s' "$rest" | sed -E 's/.*[:#.]//') ;;
+    esac
+  fi
+  printf '%s' "$last"
+}
+
+# The symbol names a search pattern looks up, one per line. A phrase (with spaces) gives the
+# name it declares (`def process_order`, `class Wallet`), if any; a bare pattern gives each
+# symbol word, `a|b` and `a\|b` alternations included. Patterns with quotes, `=>`, `->` or a
+# `$name` are code fragments, and patterns with `*` or `/` are regexes or paths: none.
+symbol_names() (
   set -f
-  case "$1" in
-    *[[:space:]]*)
-      for w in $(echo "$1" | grep -oE "(^|[^A-Za-z0-9_])$DECL_KW[[:space:]]+[A-Za-z_][A-Za-z0-9_:]*" | awk '{print $NF}'); do
-        is_symbol_word "$w" && exit 0
-        echo "$w" | grep -qE '^[A-Z][a-z0-9]+$' && exit 0
-      done
-      exit 1 ;;
-  esac
-  for w in $(echo "$1" | tr '|' ' '); do
-    case "$w" in *\**|*/*) continue ;; esac
-    is_symbol_word "$w" && exit 0
+  local p="$1"
+  case "$p" in *\'*|*\"*|*'=>'*|*'->'*) exit 0 ;; esac
+  echo "$p" | grep -qE '\$[A-Za-z_{]' && exit 0
+  p=$(printf '%s' "$p" | sed 's/\\|/|/g')
+  for alt in $(printf '%s' "$p" | tr ' ' '\001' | tr '|' ' '); do
+    alt=$(printf '%s' "$alt" | tr '\001' ' ')
+    case "$alt" in
+      *[[:space:]]*)
+        for w in $(echo "$alt" | grep -oE "(^|[^A-Za-z0-9_])$DECL_KW[[:space:]]+[A-Za-z_][A-Za-z0-9_:]*" | awk '{print $NF}'); do
+          if is_symbol_word "$w" || echo "$w" | grep -qE '^[A-Z][a-z0-9]+[A-Za-z0-9]*$'; then lookup_name "$w"; echo; fi
+        done ;;
+      *\**|*/*) ;;
+      *) is_symbol_word "$alt" && { lookup_name "$alt"; echo; } ;;
+    esac
   done
-  exit 1
 )
 
+# Where graphmind knows NAME, run from DIR: "Name (kind) in file:line", up to 2 lines. Nothing
+# when the folder isn't a registered project, its graph isn't built or the name isn't in it.
+lookup() {
+  (cd "$2" 2>/dev/null && NO_COLOR=1 graphmind query "$1" --limit 0 2>/dev/null) \
+    | tr -d '\033' | sed -E 's/\[[0-9;]+m//g' | grep -E '^>> ' | head -2 \
+    | sed -E 's/^>> ([^ ]+) \[([^]]*)\] in (.*)$/`\1` (\2) in \3/'
+}
+
 KIND=""      # symbol | search | read
-PATTERN=""
+CANDIDATES="" # "dir<TAB>name" per line
+SEARCH_DIR="$PWD"
+add_candidates() { # $1 dir, $2 patterns
+  local p n
+  while IFS= read -r p; do
+    [ -z "$p" ] && continue
+    while IFS= read -r n; do
+      [ -n "$n" ] && CANDIDATES="$CANDIDATES$1"$'\t'"$n"$'\n'
+    done < <(symbol_names "$p")
+  done <<< "$2"
+}
+outside() { # any operand under a folder graphmind never indexes?
+  local t
+  for t in $1; do
+    case "$t" in -*) continue ;; esac
+    t="${t/#\~/$HOME}"
+    echo "$t" | grep -qE "$OUTSIDE" && return 0
+  done
+  return 1
+}
+
 case "$TOOL_NAME" in
   Grep)
     PATTERN=$(echo "$INPUT" | jq -r '.tool_input.pattern // empty')
     [ "$(echo "$INPUT" | jq -r '.tool_input.output_mode // empty')" = count ] && exit 0
+    printf '%s' "$PATTERN" | grep -qF 'graphmind-tried' && exit 0
+    GPATH=$(echo "$INPUT" | jq -r '.tool_input.path // empty')
     TARGET=$(echo "$INPUT" | jq -r '(.tool_input.path // "") + " " + (.tool_input.glob // "") + " " + (if .tool_input.type then "--type " + .tool_input.type else "" end)')
     KIND=search
+    if [ -n "$GPATH" ]; then
+      [ -d "$GPATH" ] && SEARCH_DIR="$GPATH"
+      [ -f "$GPATH" ] && SEARCH_DIR=$(dirname "$GPATH")
+    fi
+    if ! outside "$GPATH" && ! echo "$TARGET" | grep -qiE "$NONCODE"; then
+      add_candidates "$SEARCH_DIR" "$PATTERN"
+    fi
     ;;
   Glob) KIND=search ;;
   Bash)
     CMD=$(echo "$INPUT" | jq -r '.tool_input.command // empty')
-    echo "$CMD" | grep -qE "${SEG}graphmind\b" && exit 0
-    echo "$CMD" | grep -qE "${SEG}(grep|egrep|rg|ag|ugrep|find|fd|bfs)\b" || exit 0
-    KIND=search
-    # The search segment: from the search command to the next pipe or command separator.
-    split_search "$(echo "$CMD" | grep -oE "${SEG}(grep|egrep|rg|ag|ugrep)\b[^|;&]*" | head -1)"
-    TARGET="$OPERANDS"
+    echo "$CMD" | grep -qE '(grep|rg|ag|ugrep|find|fd|bfs)\b' || exit 0
+    printf '%s' "$CMD" | grep -qF 'graphmind-tried' && exit 0
+    # Searches whose output is counted or sorted: grep is the right tool.
+    echo "$CMD" | grep -qE '\|[[:space:]]*(wc|sort|uniq)\b' && exit 0
+    DIR="$PWD"
+    while IFS=$'\t' read -r how seg; do
+      words=$(printf '%s' "$seg" | sed -E 's/^((rtk|proxy|sudo|env|command|time|nice|xargs|git)[[:space:]]+)*//')
+      first=${words%%[[:space:]]*}
+      if [ "$how" = S ]; then
+        case "$first" in
+          graphmind) exit 0 ;;
+          cd)
+            to=$(printf '%s' "$words" | awk '{print $2}' | tr -d "\"'")
+            to="${to/#\~/$HOME}"
+            case "$to" in
+              ''|*'$'*|-) DIR="" ;;
+              /*) DIR="$to" ;;
+              *) [ -n "$DIR" ] && DIR="$DIR/$to" ;;
+            esac ;;
+          find|fd|bfs) KIND=search ;;
+          grep|egrep|fgrep|rg|ag|ugrep)
+            split_search "$words"
+            [ $COUNTING = 1 ] && continue
+            KIND=search
+            [ -z "$DIR" ] && continue
+            outside "$OPERANDS" && continue
+            outside "$DIR" && continue
+            echo "$OPERANDS" | grep -qiE "$NONCODE" && continue
+            add_candidates "$DIR" "$PATTERNS" ;;
+        esac
+      fi
+    done < <(segments "$CMD")
+    [ -z "$KIND" ] && exit 0
+    if [ -n "$DIR" ] && [ -d "$DIR" ]; then SEARCH_DIR="$DIR"; fi
     ;;
   Agent)
     SUBAGENT=$(echo "$INPUT" | jq -r '.tool_input.subagent_type // empty')
@@ -130,25 +253,21 @@ case "$TOOL_NAME" in
 esac
 [ -z "$KIND" ] && exit 0
 
-# The escape hatch (a marker in the command, or in a Grep tool pattern) and counting searches:
-# grep is the right tool. A description is free text the agent writes, so it never exempts.
-CMD_CHECK=$(echo "$INPUT" | jq -r '.tool_input.command // empty')
-if [ "$KIND" = search ]; then
-  printf '%s %s' "$CMD_CHECK" "$PATTERN" | grep -qF 'graphmind-tried' && exit 0
-  echo "$CMD_CHECK" | grep -qE '[[:space:]]-[nrRHiswFvIEP]*c([[:space:]]|$)|--count|\|[[:space:]]*(wc|sort|uniq)\b' && exit 0
-fi
-
-# Symbol search? The pattern names a code symbol (see is_symbol_pattern) and the search is not
-# aimed at logs, config or docs (checked on the operands, never on the pattern).
-if [ "$KIND" = search ] && [ -n "$PATTERN" ]; then
-  NONCODE='\.(log|ya?ml|json|env|md|mdx|txt|csv|lock|toml|ini|conf|cfg|xml|html|sql|sh)\b|(^|[[:space:]])(\./)?(logs?|tmp|var|node_modules|vendor|dist|build|coverage)(/|[[:space:]]|$)|--include=?[^[:space:]]*\.(ya?ml|json|md|env|txt)|-g[[:space:]]*[^[:space:]]*\.(ya?ml|json|md|env|txt)|(--type|-t)[=[:space:]]*(yaml|json|md|markdown)\b'
-  if ! echo "$TARGET" | grep -qiE "$NONCODE" && is_symbol_pattern "$PATTERN"; then
-    KIND=symbol
-  fi
-fi
-
 if ! command -v graphmind &>/dev/null; then exit 0; fi
-graphmind which &>/dev/null || exit 0
+(cd "$SEARCH_DIR" 2>/dev/null && graphmind which &>/dev/null) || exit 0
+
+# A symbol search is refused only when the graph knows the symbol: graphmind can then answer,
+# and the refusal says where it is. A name the graph doesn't hold (a field, a library call, code
+# written since the last build) is left to grep.
+FOUND=""
+if [ -n "$CANDIDATES" ]; then
+  while IFS=$'\t' read -r dir name; do
+    [ -z "$name" ] && continue
+    hit=$(lookup "$name" "$dir")
+    [ -n "$hit" ] && FOUND="$FOUND$hit"$'\n'
+  done < <(printf '%s' "$CANDIDATES" | awk -F'\t' '!seen[$2]++' | head -3)
+fi
+[ -n "$FOUND" ] && KIND=symbol
 
 SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // empty' | tr -cd 'A-Za-z0-9_-')
 STATE_DIR="$HOME/.graphmind/hook-state/${SESSION_ID:-default}"
@@ -164,14 +283,12 @@ context() {
 
 case "$KIND" in
   symbol)
-    # Registered but not built: graphmind can't answer yet, so grep is the right tool.
-    graphmind status 2>/dev/null | grep -qE 'Graph: [1-9]' || exit 0
     if [ "$TOOL_NAME" = Grep ]; then
       RETRY="append \`|graphmind-tried\` to the pattern"
     else
       RETRY="re-run the command with \`# graphmind-tried\` appended"
     fi
-    REASON="⚡ This project is graphmind-indexed: look up code symbols with the graphmind MCP tools, not grep. Use $TOOLS. Grep stays right for string literals, config values, env vars, logs and non-code files. If graphmind can't answer, $RETRY."
+    REASON="⚡ This project is graphmind-indexed, and graphmind already knows this symbol:"$'\n'"$FOUND""Use gm_fn <name> for its source + callers + callees (gm_query for callers only, gm_fn_impact for the blast radius, gm_search to explore around it) instead of grep. Grep stays right for string literals, config values, env vars, logs and non-code files. If graphmind can't answer, $RETRY."
     if [ "$MODE" = nudge ]; then
       context "$REASON"
     else
