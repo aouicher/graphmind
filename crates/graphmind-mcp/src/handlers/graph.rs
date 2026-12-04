@@ -7,7 +7,7 @@ use super::file_page::{page, PageRequest, MAX_FILE_BYTES};
 use crate::formatting::{err_text, json_text, text_content};
 use crate::graph_helpers::{
     all_project_slugs, compact_edges, qualify_definitions, query_symbol_filtered,
-    resolve_project, with_graph, SymbolQueryOptions,
+    with_graph, SymbolQueryOptions,
 };
 
 pub(crate) fn handle_query(args: &Value) -> Value {
@@ -46,23 +46,16 @@ fn handle_symbol_query(args: &Value, default_include_content: bool) -> Value {
         format,
     };
 
-    if project_slug.is_some() {
+    if project_slug != Some("*") {
         return with_graph(args, |gq, proj| {
+            if gq.find_symbol_filtered(symbol, file_filter, kind_filter).is_empty() {
+                return json_text(&json!({
+                    "symbol": symbol,
+                    "message": format!("Symbol not found in {}. project=\"*\" searches every registered project.", proj.slug),
+                }));
+            }
             query_symbol_filtered(gq, &proj.slug, symbol, &opts)
         });
-    }
-
-    if let Ok(proj) = resolve_project(None) {
-        let db_path = graphmind_config::paths::graph_db_path(&proj.slug);
-        if db_path.exists() {
-            if let Ok(conn) = init_database(&db_path.to_string_lossy()) {
-                let gq = GraphQueries::new(&conn);
-                let symbols = gq.find_symbol_filtered(symbol, file_filter, kind_filter);
-                if !symbols.is_empty() {
-                    return query_symbol_filtered(&gq, &proj.slug, symbol, &opts);
-                }
-            }
-        }
     }
 
     let slugs = all_project_slugs();

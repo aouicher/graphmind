@@ -36,7 +36,7 @@ pub fn tool_defs() -> Vec<Tool> {
                 "symbol": { "type": "string", "description": "Symbol name to find" },
                 "file": { "type": "string", "description": "Filter by file path to disambiguate common symbol names" },
                 "kind": { "type": "string", "description": "Filter by symbol kind: Function, Method, Class, Interface, Type" },
-                "project": { "type": "string", "description": "Project slug or absolute checkout path (optional — defaults to this server's project, then every registered project when the symbol isn't there)" },
+                "project": { "type": "string", "description": "Project slug or absolute checkout path (optional — defaults to this server's project; \"*\" for every registered project)" },
                 "limit": { "type": "integer", "description": "Max callers/callees to return (default 50)" },
                 "offset": { "type": "integer", "description": "Skip N callers/callees for pagination (default 0)" }
             },
@@ -48,7 +48,7 @@ pub fn tool_defs() -> Vec<Tool> {
                 "symbol": { "type": "string", "description": "Function name" },
                 "file": { "type": "string", "description": "Filter by file path to disambiguate common symbol names" },
                 "kind": { "type": "string", "description": "Filter by symbol kind: Function, Method, Class, Interface, Type" },
-                "project": { "type": "string", "description": "Project slug or absolute checkout path (optional — defaults to this server's project, then every registered project when the symbol isn't there)" },
+                "project": { "type": "string", "description": "Project slug or absolute checkout path (optional — defaults to this server's project; \"*\" for every registered project)" },
                 "limit": { "type": "integer", "description": "Max callers/callees to return (default 50)" },
                 "offset": { "type": "integer", "description": "Skip N callers/callees for pagination (default 0)" }
             },
@@ -207,7 +207,7 @@ pub fn tool_defs() -> Vec<Tool> {
                 "kind": { "type": "string", "description": "Filter by symbol kind: function, class, method, interface, type" },
                 "include_content": { "type": "boolean", "description": "Include full source code in results (default false)" },
                 "code_only": { "type": "boolean", "description": "Only source-code symbols: skip markdown, yaml, toml and html files (default false)" },
-                "project": { "type": "string", "description": "Project slug or absolute checkout path (optional — defaults to this server's project, then every registered project when it has no match; \"*\" for every registered project)" }
+                "project": { "type": "string", "description": "Project slug or absolute checkout path (optional — defaults to this server's project only; \"*\" for every registered project)" }
             },
             "required": ["query"]
         })),
@@ -215,7 +215,7 @@ pub fn tool_defs() -> Vec<Tool> {
             "type": "object",
             "properties": {
                 "event": { "type": "string", "description": "Event name (e.g. buy_order_created, order_created)" },
-                "project": { "type": "string", "description": "Project slug or absolute checkout path (optional — defaults to this server's project, then every registered project when it has no match; \"*\" for every registered project)" }
+                "project": { "type": "string", "description": "Project slug or absolute checkout path (optional — defaults to this server's project only; \"*\" for every registered project)" }
             },
             "required": ["event"]
         })),
@@ -287,6 +287,15 @@ impl ServerHandler for GraphmindServer {
             .with_instructions("Local-first code intelligence with persistent memory.\n\nCODE EXPLORATION — use these tools FIRST, before grep/rg/find, Glob, reading whole files or Explore agents:\n- gm_search: find a symbol by name or intent. Start here when you don't know the exact name.\n- gm_fn: ONE symbol's source + callers + callees. Prefer it over reading the whole file. Pass file= to disambiguate common names.\n- gm_outline: a file's structure, before reading it.\n- gm_who_calls_chain / gm_query: how a function is reached.\n- gm_map: the project's main files, to get oriented. gm_deps / gm_impact: what a file uses / what depends on it.\n- gm_listeners: who handles a domain event (e.g. order_created).\n- gm_fn_impact / gm_impact: blast radius before changing a function or file.\n- gm_diff_impact: impact of the current git diff, before committing or opening a PR.\n- Do NOT chain gm_fn after every gm_search: for simple lookups, gm_search results are enough.\nGrep stays right for string literals, config values, env vars, logs and non-code files. When you delegate code work to a sub-agent, tell it to use these tools.\nFRESHNESS: graphmind's git hooks rebuild the graph after each commit, merge and checkout; code changed and not yet committed is not in it, so read that code directly.\n\nWORKTREES: tools target the checkout this server was started in. When you work in another git worktree (e.g. after switching into .claude/worktrees/<name>), pass project=<absolute path of that worktree> so answers come from its branch.\n\nMEMORY:\n1. RECALL: when past decisions or conventions would change your answer, call gm_memory_search with relevant keywords.\n2. SAVE: when a durable decision, convention, pattern or bug emerges, call gm_memory_add. No confirmation needed. Skip task progress and anything derivable from code or git.\n3. CHANGE: when the user changes or corrects a decision, update its fact with gm_memory_update (find its id with gm_memory_search) instead of adding a contradicting one next to it: saved facts carry no dates, so two contradicting facts can't be told apart.\n4. PRIORITY: set priority only on the few facts every session needs. Priority facts are injected into every session, so each extra one crowds out the others.\n5. SCOPE: Use project=<slug> for project-specific facts. Use global=true for cross-project knowledge.")
     }
 
+    async fn on_initialized(&self, context: rmcp::service::NotificationContext<RoleServer>) {
+        // Not awaited here: the reply to `roots/list` is read by the loop this runs in.
+        tokio::spawn(crate::roots::refresh(context.peer));
+    }
+
+    async fn on_roots_list_changed(&self, context: rmcp::service::NotificationContext<RoleServer>) {
+        tokio::spawn(crate::roots::refresh(context.peer));
+    }
+
     fn list_tools(
         &self,
         _request: Option<rmcp::model::PaginatedRequestParams>,
@@ -302,8 +311,9 @@ impl ServerHandler for GraphmindServer {
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _context: rmcp::service::RequestContext<RoleServer>,
+        context: rmcp::service::RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
+        crate::roots::ensure(context.peer.clone()).await;
         let name = &request.name;
         let args = serde_json::to_value(&request.arguments).unwrap_or_default();
         let result = handlers::dispatch_tool(name, &args);

@@ -30,17 +30,35 @@ where
     f(&gq, &proj)
 }
 
-/// Resolves the project a tool call targets exactly as the CLI does: the
-/// `project` argument (a slug, or a directory path such as the worktree an agent
-/// works in), else the MCP server's working directory. Never "the first
-/// registered project": with one project per worktree that would answer from
-/// whichever one the map happens to list first. The error is the text to return:
-/// an unknown `project`, or no project for the working directory.
+/// Resolves the project a tool call targets: the `project` argument (a slug, or a
+/// directory path such as the worktree an agent works in), else [`default_project`].
+/// Never "the first registered project": with one project per worktree that would
+/// answer from whichever one the map happens to list first. The error is the text to
+/// return: an unknown `project`, or no project for the default.
 pub(crate) fn resolve_project(explicit: Option<&str>) -> Result<ProjectConfig, String> {
+    if explicit.is_none_or(str::is_empty) {
+        return default_project();
+    }
     graphmind_config::try_resolve_project_slug(&[explicit])
         .map_err(|e| unknown_project_message(&e))?
         .and_then(|slug| graphmind_config::Registry::get(&slug))
         .ok_or_else(no_project_message)
+}
+
+/// The project of a call without `project`: the first of the client's roots, then
+/// `CLAUDE_PROJECT_DIR`, then the server's working directory that resolves to a
+/// registered project (an unregistered worktree resolves to its repo).
+fn default_project() -> Result<ProjectConfig, String> {
+    let env_dir = std::env::var("CLAUDE_PROJECT_DIR").ok();
+    let from_dirs = crate::roots::client_roots()
+        .into_iter()
+        .chain(env_dir)
+        .find_map(|dir| graphmind_config::resolve_path(&dir));
+    let slug = match from_dirs {
+        Some(slug) => Some(slug),
+        None => graphmind_config::try_resolve_project_slug(&[None]).ok().flatten(),
+    };
+    slug.and_then(|slug| graphmind_config::Registry::get(&slug)).ok_or_else(no_project_message)
 }
 
 /// The registered project the `project` argument names (a slug or a directory path),
@@ -60,8 +78,9 @@ pub(crate) fn no_project_message() -> String {
         return "No project found. Register one with `graphmind init`.".to_string();
     }
     slugs.sort();
+    let cwd = std::env::current_dir().map_or_else(|_| "unknown".to_string(), |d| d.display().to_string());
     format!(
-        "No project matches this server's working directory. Pass project=<slug> or project=<absolute path of the checkout you are working in>. Registered: {}",
+        "No project matches the client's roots, CLAUDE_PROJECT_DIR or this server's working directory ({cwd}). Pass project=<absolute path of the checkout you are working in, or a slug>. Registered: {}",
         slugs.join(", ")
     )
 }

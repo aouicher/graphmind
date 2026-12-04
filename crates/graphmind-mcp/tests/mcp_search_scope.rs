@@ -1,5 +1,5 @@
 //! gm_search and gm_listeners search the project of the server's working directory unless
-//! `project` says otherwise, and fall back to every project when it has no match.
+//! `project` says otherwise. They never fan out over the other projects unless `project="*"`.
 
 use graphmind_mcp::handlers::dispatch_tool;
 use serde_json::{json, Value};
@@ -108,11 +108,62 @@ fn star_searches_every_project() {
 }
 
 #[test]
-fn no_match_here_falls_back_to_the_other_projects() {
+fn no_match_here_does_not_fan_out() {
     with_two_projects(|_, _| {
         let out = text(&dispatch_tool("gm_search", &json!({ "query": "createFundingReport" })));
+        assert!(!out.contains("src/report.ts"), "{out}");
+        assert!(out.contains("no match in alpha") && out.contains("project=\"*\""), "{out}");
+        let out = text(&dispatch_tool("gm_fn", &json!({ "symbol": "createFundingReport" })));
+        assert!(!out.contains("src/report.ts") && out.contains("not found in alpha"), "{out}");
+        let out = text(&dispatch_tool("gm_fn", &json!({ "symbol": "createFundingReport", "project": "*" })));
         assert!(out.contains("src/report.ts"), "{out}");
-        assert!(out.contains("no match in alpha"), "{out}");
+    });
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
+fn unregistered_worktree_resolves_to_its_repo_not_every_project() {
+    with_two_projects(|alpha, _| {
+        git(alpha, &["init", "-q"]);
+        git(alpha, &["add", "."]);
+        git(alpha, &["commit", "-q", "-m", "init"]);
+        let worktree = alpha.join(".claude/worktrees/wt");
+        git(alpha, &["worktree", "add", "-q", worktree.to_str().unwrap()]);
+        std::env::set_current_dir(&worktree).unwrap();
+        for query in ["createFunding", "createFundingReport"] {
+            let out = text(&dispatch_tool("gm_search", &json!({ "query": query, "limit": 30 })));
+            assert!(!out.contains("src/report.ts") && !out.contains("[beta]"), "{query}: beta leaks into the worktree's search: {out}");
+        }
+        let out = text(&dispatch_tool("gm_search", &json!({ "query": "createFunding" })));
+        assert!(out.contains("src/funding.ts"), "{out}");
+    });
+}
+
+#[test]
+fn outside_every_project_is_an_error_not_a_fan_out() {
+    with_two_projects(|alpha, _| {
+        let outside = alpha.parent().unwrap().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::env::set_current_dir(&outside).unwrap();
+        for (tool, args) in [
+            ("gm_search", json!({ "query": "createFunding" })),
+            ("gm_listeners", json!({ "event": "funding_created" })),
+            ("gm_fn", json!({ "symbol": "createFunding" })),
+            ("gm_query", json!({ "symbol": "createFunding" })),
+        ] {
+            let resp = dispatch_tool(tool, &args);
+            assert!(resp.get("isError").and_then(Value::as_bool).unwrap_or(false), "{tool}: {resp}");
+            assert!(text(&resp).contains("No project matches") && text(&resp).contains("alpha, beta"), "{tool}: {resp}");
+        }
     });
 }
 
