@@ -3,10 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-/// The single fingerprint function (rule v1), used on the working-tree text when a fact is saved
-/// and on `symbols.content` when it is recalled. It lives in `graphmind-db`, which this crate
-/// depends on, so that `GraphQueries::symbol_fingerprints` can call it too.
-pub use graphmind_db::fingerprint::fingerprint;
+pub use graphmind_db::fingerprint::{fingerprint, Definition};
 
 /// A code location a fact depends on: a symbol, or the lines of a file that name it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -37,27 +34,27 @@ pub enum AnchorStatus {
     Stale,
 }
 
-/// Status of a symbol anchor. `defs` holds `(file, fingerprint, file_is_fresh)` for every
-/// definition of the anchor's name in the graph, as `GraphQueries::symbol_fingerprints` returns
-/// them. A definition that is not fresh (file newer than the graph, or no `content`) never gives
-/// a verdict: in the anchored file it makes the anchor Pending instead of Ok/Changed, elsewhere
-/// it keeps Moved and Gone apart. The anchored file's own freshness when it has no definition
-/// left is the caller's check.
-pub fn status(a: &Anchor, defs: &[(String, String, bool)]) -> AnchorStatus {
-    let known = |h: &String| a.hashes.contains(h);
-    let here: Vec<_> = defs.iter().filter(|(f, _, _)| *f == a.file).collect();
-    if !here.is_empty() {
-        if here.iter().any(|(_, _, fresh)| !fresh) {
-            return AnchorStatus::Pending;
-        }
-        return if here.iter().any(|(_, h, _)| known(h)) { AnchorStatus::Ok } else { AnchorStatus::Changed };
-    }
-    // Nothing left in the anchored file: look elsewhere, but only once every candidate file is
-    // current, so that a homonym in a file not rebuilt yet never decides Moved against Gone.
-    if defs.iter().any(|(_, _, fresh)| !fresh) {
+/// Status of a symbol anchor (line anchors are judged on the file's lines, not here).
+/// `file_fresh`: whether the graph is current for the anchored file (`is_file_fresh`); `defs`:
+/// every definition of the anchor's name (`symbol_fingerprints`). A definition without a
+/// fingerprint gives no verdict: in the anchored file it makes the anchor Pending, elsewhere it
+/// keeps a homonym in a file not rebuilt yet from deciding Moved against Gone.
+pub fn status(a: &Anchor, defs: &[Definition], file_fresh: bool) -> AnchorStatus {
+    if !file_fresh {
         return AnchorStatus::Pending;
     }
-    if defs.iter().any(|(_, h, _)| known(h)) { AnchorStatus::Moved } else { AnchorStatus::Gone }
+    let known = |d: &Definition| d.hash.as_ref().is_some_and(|h| a.hashes.contains(h));
+    let (here, elsewhere): (Vec<&Definition>, Vec<&Definition>) = defs.iter().partition(|d| d.file == a.file);
+    let judged = if here.is_empty() { &elsewhere } else { &here };
+    if judged.iter().any(|d| d.hash.is_none()) {
+        return AnchorStatus::Pending;
+    }
+    match (here.is_empty(), judged.iter().any(|d| known(d))) {
+        (false, true) => AnchorStatus::Ok,
+        (false, false) => AnchorStatus::Changed,
+        (true, true) => AnchorStatus::Moved,
+        (true, false) => AnchorStatus::Gone,
+    }
 }
 
 #[cfg(test)]
@@ -73,57 +70,59 @@ mod tests {
         }
     }
 
-    fn def(file: &str, hash: &str, fresh: bool) -> (String, String, bool) {
-        (file.into(), hash.into(), fresh)
+    fn def(file: &str, hash: Option<&str>) -> Definition {
+        Definition { file: file.into(), hash: hash.map(Into::into) }
     }
 
     #[test]
     fn ok_when_the_anchored_file_has_an_accepted_fingerprint() {
         let a = anchor("a.rs", &["h0", "h1"]);
-        assert_eq!(status(&a, &[def("a.rs", "h1", true)]), AnchorStatus::Ok);
-        assert_eq!(status(&a, &[def("a.rs", "hx", true), def("a.rs", "h0", true)]), AnchorStatus::Ok);
+        assert_eq!(status(&a, &[def("a.rs", Some("h1"))], true), AnchorStatus::Ok);
+        assert_eq!(status(&a, &[def("a.rs", Some("hx")), def("a.rs", Some("h0"))], true), AnchorStatus::Ok);
+        // A homonym in a file not rebuilt yet does not block a verdict on the anchored file.
+        assert_eq!(status(&a, &[def("a.rs", Some("h0")), def("b.rs", None)], true), AnchorStatus::Ok);
     }
 
     #[test]
     fn changed_when_the_anchored_file_has_only_unknown_fingerprints() {
         let a = anchor("a.rs", &["h0"]);
-        assert_eq!(status(&a, &[def("a.rs", "h9", true)]), AnchorStatus::Changed);
+        assert_eq!(status(&a, &[def("a.rs", Some("h9"))], true), AnchorStatus::Changed);
         // A known copy elsewhere does not make a changed definition Ok or Moved.
-        assert_eq!(status(&a, &[def("a.rs", "h9", true), def("b.rs", "h0", true)]), AnchorStatus::Changed);
+        assert_eq!(status(&a, &[def("a.rs", Some("h9")), def("b.rs", Some("h0"))], true), AnchorStatus::Changed);
     }
 
     #[test]
     fn moved_when_an_accepted_fingerprint_is_in_another_fresh_file() {
         let a = anchor("a.rs", &["h0"]);
-        assert_eq!(status(&a, &[def("b.rs", "h0", true)]), AnchorStatus::Moved);
+        assert_eq!(status(&a, &[def("b.rs", Some("h0"))], true), AnchorStatus::Moved);
     }
 
     #[test]
     fn gone_when_no_fresh_file_has_an_accepted_fingerprint() {
         let a = anchor("a.rs", &["h0"]);
-        assert_eq!(status(&a, &[]), AnchorStatus::Gone);
+        assert_eq!(status(&a, &[], true), AnchorStatus::Gone);
         // Deleted symbol, homonym elsewhere in a fresh file: Gone, not Changed.
-        assert_eq!(status(&a, &[def("b.rs", "h7", true)]), AnchorStatus::Gone);
+        assert_eq!(status(&a, &[def("b.rs", Some("h7"))], true), AnchorStatus::Gone);
     }
 
     #[test]
-    fn pending_when_the_target_or_a_homonym_is_not_fresh() {
+    fn pending_when_the_anchored_file_or_a_homonym_is_not_fresh() {
         let a = anchor("a.rs", &["h0"]);
+        // The anchored file changed since the build, with or without a definition left in the graph.
+        assert_eq!(status(&a, &[], false), AnchorStatus::Pending);
+        assert_eq!(status(&a, &[def("a.rs", Some("h9"))], false), AnchorStatus::Pending);
         // Moved, but the target file is not rebuilt yet (acceptance #7).
-        assert_eq!(status(&a, &[def("b.rs", "h0", false)]), AnchorStatus::Pending);
+        assert_eq!(status(&a, &[def("b.rs", None)], true), AnchorStatus::Pending);
         // Deleted, homonym in a file not rebuilt yet (acceptance #8).
-        assert_eq!(status(&a, &[def("b.rs", "h7", false)]), AnchorStatus::Pending);
-        assert_eq!(status(&a, &[def("b.rs", "h7", true), def("c.rs", "h8", false)]), AnchorStatus::Pending);
-        // The anchored file itself is newer than the graph.
-        assert_eq!(status(&a, &[def("a.rs", "h9", false)]), AnchorStatus::Pending);
+        assert_eq!(status(&a, &[def("b.rs", Some("h7")), def("c.rs", None)], true), AnchorStatus::Pending);
     }
 
     #[test]
     fn missing_content_is_pending_never_changed_or_gone() {
-        // symbol_fingerprints reports a definition without content as ("", not fresh) (acceptance #15).
+        // symbol_fingerprints gives no fingerprint for a row without content (acceptance #15).
         let a = anchor("a.rs", &["h0"]);
-        assert_eq!(status(&a, &[def("a.rs", "", false)]), AnchorStatus::Pending);
-        assert_eq!(status(&a, &[def("b.rs", "", false)]), AnchorStatus::Pending);
+        assert_eq!(status(&a, &[def("a.rs", None)], true), AnchorStatus::Pending);
+        assert_eq!(status(&a, &[def("a.rs", None), def("a.rs", Some("h9"))], true), AnchorStatus::Pending);
     }
 
     #[test]

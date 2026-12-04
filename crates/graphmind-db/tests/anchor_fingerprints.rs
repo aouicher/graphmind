@@ -4,7 +4,7 @@
 //! content equals fingerprinting what `parse_single` finds in the same file now.
 
 use graphmind_db::builder::{BuildOptions, GraphBuilder};
-use graphmind_db::fingerprint::fingerprint;
+use graphmind_db::fingerprint::{fingerprint, Definition};
 use graphmind_db::queries::GraphQueries;
 use std::path::Path;
 
@@ -73,38 +73,65 @@ fn stored_content_fingerprints_like_the_file_on_disk() {
     assert!(rows.iter().any(|r| r.0 == "save_crlf"), "CRLF file must be indexed");
 }
 
+fn hashes(defs: &[Definition]) -> Vec<(&str, bool)> {
+    defs.iter().map(|d| (d.file.as_str(), d.hash.is_some())).collect()
+}
+
+fn set_mtime(path: &Path, offset_secs: u64) {
+    let when = std::time::SystemTime::now() + std::time::Duration::from_secs(offset_secs);
+    std::fs::File::options().write(true).open(path).unwrap().set_modified(when).unwrap();
+}
+
 #[test]
-fn symbol_fingerprints_reports_every_definition_and_its_freshness() {
+fn symbol_fingerprints_gives_a_fingerprint_only_while_the_file_is_unchanged() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("proj");
     write_project(&project);
     let conn = build(dir.path(), &project);
     let q = GraphQueries::new(&conn);
 
-    let defs = q.symbol_fingerprints("helper", &project);
-    let files: Vec<&str> = defs.iter().map(|d| d.0.as_str()).collect();
-    assert_eq!(files, ["app/main.py", "cmd/main.go", "src/lib.rs", "web/index.ts"]);
-    assert!(defs.iter().all(|d| d.2), "freshly built files are fresh: {defs:?}");
-    let go = defs.iter().find(|d| d.0 == "cmd/main.go").unwrap();
-    assert_eq!(go.1, fingerprint("func helper() {}"));
+    let defs = q.symbol_fingerprints("helper", &project).unwrap();
+    let all = [("app/main.py", true), ("cmd/main.go", true), ("src/lib.rs", true), ("web/index.ts", true)];
+    assert_eq!(hashes(&defs), all);
+    assert_eq!(defs[1].hash.as_deref(), Some(fingerprint("func helper() {}").as_str()));
 
-    // A file modified after the build is not fresh; the others stay fresh.
-    let future = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
-    std::fs::File::options().write(true).open(project.join("src/lib.rs")).unwrap().set_modified(future).unwrap();
-    // A deleted file is not fresh either.
+    // Touched, or stashed and popped back: same content, still current.
+    set_mtime(&project.join("src/lib.rs"), 3600);
+    assert_eq!(hashes(&q.symbol_fingerprints("helper", &project).unwrap()), all);
+
+    // Edited or deleted since the build: no fingerprint.
+    std::fs::write(project.join("src/lib.rs"), "fn helper() { changed() }\n").unwrap();
     std::fs::remove_file(project.join("web/index.ts")).unwrap();
-    let defs = q.symbol_fingerprints("helper", &project);
-    let fresh: Vec<(&str, bool)> = defs.iter().map(|d| (d.0.as_str(), d.2)).collect();
     assert_eq!(
-        fresh,
+        hashes(&q.symbol_fingerprints("helper", &project).unwrap()),
         [("app/main.py", true), ("cmd/main.go", true), ("src/lib.rs", false), ("web/index.ts", false)]
     );
 
-    // A row whose content was never written gives no fingerprint and is never fresh.
+    // A row whose content was never written gives no fingerprint.
     conn.execute("UPDATE symbols SET content = NULL WHERE file = 'app/main.py'", []).unwrap();
-    let defs = q.symbol_fingerprints("helper", &project);
-    let py = defs.iter().find(|d| d.0 == "app/main.py").unwrap();
-    assert_eq!((py.1.as_str(), py.2), ("", false));
+    assert_eq!(q.symbol_fingerprints("helper", &project).unwrap()[0].hash, None);
 
-    assert!(q.symbol_fingerprints("no_such_symbol", &project).is_empty());
+    assert!(q.symbol_fingerprints("no_such_symbol", &project).unwrap().is_empty());
+}
+
+#[test]
+fn is_file_fresh_compares_the_graph_with_the_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("proj");
+    write_project(&project);
+    let conn = build(dir.path(), &project);
+    let q = GraphQueries::new(&conn);
+
+    assert!(q.is_file_fresh("cmd/main.go", &project).unwrap());
+    assert!(q.is_file_fresh("gone/never.rs", &project).unwrap(), "absent from graph and disk");
+    std::fs::write(project.join("new.rs"), "fn fresh() {}\n").unwrap();
+    assert!(!q.is_file_fresh("new.rs", &project).unwrap(), "on disk, not in the graph yet");
+    std::fs::remove_file(project.join("cmd/main.go")).unwrap();
+    assert!(!q.is_file_fresh("cmd/main.go", &project).unwrap(), "in the graph, deleted on disk");
+
+    // Graphs built before files.hash was filled: judged on the modification time.
+    conn.execute("UPDATE files SET hash = '' WHERE path = 'app/main.py'", []).unwrap();
+    assert!(q.is_file_fresh("app/main.py", &project).unwrap());
+    set_mtime(&project.join("app/main.py"), 3600);
+    assert!(!q.is_file_fresh("app/main.py", &project).unwrap());
 }
