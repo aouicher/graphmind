@@ -5,6 +5,13 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ## [Unreleased]
 
+## [0.3.22] - 2026-12-04
+
+### Fixed
+- Memory anchors: a short plain lowercase word in a fact (`create`, `find`, `if`, 6 letters at most) is no longer anchored or reported as "Not anchored": it more often means a library call or a keyword. Write it with a qualifier (`Store::create`) or a file (`create@src/store.rs`), or pass it with `--anchor`, to anchor it.
+- The "Not anchored" report lists each name once, and a name defined only under another qualifier than the one written (`client.fetch_all`) says so instead of "not a symbol".
+- `graphmind memory anchor --backfill` lists the facts that cite code no definition in the checkout matches (renamed or removed?), with their ids, instead of skipping them silently. The list needs a built graph.
+
 ## [0.3.21] - 2026-12-04
 
 ### Added
