@@ -234,6 +234,31 @@ mod tests {
         assert_ne!(gm_block_body(&installed), gm_block_body(&gm_block()), "the current text differs from 0.3.16");
     }
 
+    /// The 0.3.17 to 0.3.20 block, frozen like 0.3.15's: the fingerprint is the one recorded in an
+    /// installed ~/.claude/CLAUDE.md (`<!-- GM:HASH:d4795e7760edd400 -->`).
+    const BLOCK_0_3_20: &str = include_str!("fixtures/gm_block_0.3.20.md");
+    const BLOCK_0_3_20_FINGERPRINT: &str = "d4795e7760edd400";
+
+    #[test]
+    fn an_installed_0_3_20_block_is_replaced_unless_edited() {
+        let installed = format!(
+            "<!-- GM:START -->\n<!-- GM:HASH:{BLOCK_0_3_20_FINGERPRINT} -->\n<!-- GM:VERSION:0.3.20 -->\n\n{BLOCK_0_3_20}\n\n<!-- GM:END -->"
+        );
+        assert_eq!(gm_fingerprint(&gm_block_body(&installed)), BLOCK_0_3_20_FINGERPRINT);
+        assert!(!gm_block_edited(&installed), "an unedited 0.3.20 block is replaced");
+        assert!(gm_block_edited(&installed.replace("FIRST", "first")), "an edited one is kept");
+        assert_ne!(gm_block_body(&installed), gm_block_body(&gm_block()), "the current text differs from 0.3.20");
+    }
+
+    /// Auto-setup rewrites installed blocks only when `SETUP_VERSION` goes up (or the hooks
+    /// change): a new block text without a bump would reach nobody who upgrades. When this fails,
+    /// bump `SETUP_VERSION` (with its line in the history above it), then record the new pair.
+    #[test]
+    fn a_new_block_text_comes_with_a_setup_version_bump() {
+        let current = (graphmind_config::SETUP_VERSION, gm_fingerprint(&gm_block_body(&gm_block())));
+        assert_eq!(current, (11, "0d1c951c3efea599".to_string()), "the block changed: bump SETUP_VERSION");
+    }
+
     /// The block routes code exploration to the MCP tools, not the `/gm` skill, and keeps
     /// priority for the few facts every session needs.
     #[test]

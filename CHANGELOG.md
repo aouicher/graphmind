@@ -16,7 +16,7 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ### Upgrading
 
-Nothing breaks: memory files without anchors are read and written as before. Run `graphmind memory anchor --backfill --dry-run`, then without `--dry-run`, to anchor the facts you already have (they get today's code as the reference, so only later changes are flagged). Auto-setup, or `graphmind setup`, rewrites an unedited CLAUDE.md block. A process of an older version that rewrites a memory file drops its anchors: restart MCP servers after upgrading.
+Nothing breaks: memory files without anchors are read and written as before. Run `graphmind memory anchor --backfill --dry-run`, then without `--dry-run`, to anchor the facts you already have (they get today's code as the reference, so only later changes are flagged). Auto-setup (setup version 11), or `graphmind setup`, rewrites an unedited CLAUDE.md block. A process of an older version that rewrites a memory file drops its anchors: restart MCP servers after upgrading.
 
 ## [0.3.20] - 2026-12-04
 
