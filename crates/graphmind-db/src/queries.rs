@@ -517,6 +517,22 @@ impl<'a> GraphQueries<'a> {
         .collect()
     }
 
+    /// Every (importing file, imported file) pair of the graph, any edge kind, sorted.
+    pub fn file_dependency_edges(&self) -> Vec<(String, String)> {
+        let mut stmt = self.db.prepare(
+            "SELECT DISTINCT s1.file, s2.file
+             FROM edges e
+             JOIN symbols s1 ON s1.id = e.from_id
+             JOIN symbols s2 ON s2.id = e.to_id
+             WHERE s1.file != s2.file
+             ORDER BY 1, 2"
+        ).unwrap();
+        stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .filter_map(|r| r.ok())
+            .collect()
+    }
+
     pub fn stats(&self) -> Stats {
         let symbols: i64 = self.db.query_row("SELECT COUNT(*) FROM symbols", [], |r| r.get(0)).unwrap_or(0);
         let edges: i64 = self.db.query_row("SELECT COUNT(*) FROM edges", [], |r| r.get(0)).unwrap_or(0);

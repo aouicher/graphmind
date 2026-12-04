@@ -4,9 +4,12 @@ use graphmind_db::schema::init_database;
 use serde_json::{json, Value};
 
 use super::file_page::{page, PageRequest, MAX_FILE_BYTES};
-use crate::formatting::{err_text, json_text, text_content};
+use crate::formatting::{
+    cap_text, err_text, json_text, text_content, usize_arg, LIMIT_CYCLES, LIMIT_EDGES, LIMIT_FN_IMPACT,
+    LIMIT_IMPACT, LIMIT_MATCHES, MAX_TEXT_BYTES,
+};
 use crate::graph_helpers::{
-    all_project_slugs, query_symbol_filtered, with_graph, SymbolQueryOptions, DEFAULT_MAX_MATCHES,
+    all_project_slugs, query_symbol_filtered, symbol_query_text, with_graph, SymbolQueryOptions,
 };
 use crate::render;
 
@@ -23,45 +26,33 @@ fn handle_symbol_query(args: &Value, default_include_content: bool) -> Value {
         Some(s) => s,
         None => return err_text("Missing required parameter: symbol"),
     };
-    let explicit_limit = args.get("limit").and_then(|v| v.as_u64()).map(|n| n as usize);
-    let limit = explicit_limit.unwrap_or(15);
+    let has_limit = args.get("limit").is_some();
+    let limit = usize_arg(args, "limit", LIMIT_EDGES);
     // `limit` also caps the matching definitions when given; common names match hundreds.
-    let max_matches = explicit_limit.map_or(DEFAULT_MAX_MATCHES, |n| n.max(1));
-    let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-    let file_filter = args.get("file").and_then(|v| v.as_str());
-    let kind_filter = args.get("kind").and_then(|v| v.as_str());
+    let max_matches = if has_limit { limit } else { LIMIT_MATCHES };
     let project_slug = args.get("project").and_then(|v| v.as_str());
     let include_content = args
         .get("include_content")
         .and_then(|v| v.as_bool())
         .unwrap_or(default_include_content);
-    let format = args
-        .get("format")
-        .and_then(|v| v.as_str())
-        .unwrap_or("compact");
+    let format = args.get("format").and_then(|v| v.as_str()).unwrap_or("compact");
 
     let opts = SymbolQueryOptions {
-        file: file_filter,
-        kind: kind_filter,
+        file: args.get("file").and_then(|v| v.as_str()),
+        kind: args.get("kind").and_then(|v| v.as_str()),
         limit,
-        offset,
+        offset: args.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize,
         include_content,
         format,
         max_matches,
     };
 
     if project_slug != Some("*") {
-        return with_graph(args, |gq, proj| {
-            if gq.find_symbol_filtered(symbol, file_filter, kind_filter).is_empty() {
-                return json_text(&json!({
-                    "symbol": symbol,
-                    "message": format!("Symbol not found in {}. project=\"*\" searches every registered project.", proj.slug),
-                }));
-            }
-            query_symbol_filtered(gq, &proj.slug, symbol, &opts)
-        });
+        return with_graph(args, |gq, proj| query_symbol_filtered(gq, &proj.slug, symbol, &opts));
     }
 
+    // Every project, as compact text whatever `format` says (several JSON documents would not
+    // parse), under one size cap.
     let mut answers: Vec<String> = Vec::new();
     for slug in &all_project_slugs() {
         let db_path = graphmind_config::paths::graph_db_path(slug);
@@ -69,16 +60,12 @@ fn handle_symbol_query(args: &Value, default_include_content: bool) -> Value {
             continue;
         }
         let Ok(conn) = init_database(&db_path.to_string_lossy()) else { continue };
-        let gq = GraphQueries::new(&conn);
-        if !gq.find_symbol_filtered(symbol, file_filter, kind_filter).is_empty() {
-            let answer = query_symbol_filtered(&gq, slug, symbol, &opts);
-            answers.push(answer["content"][0]["text"].as_str().unwrap_or_default().to_string());
-        }
+        answers.extend(symbol_query_text(&GraphQueries::new(&conn), slug, symbol, &opts));
     }
     if answers.is_empty() {
         return json_text(&json!({ "symbol": symbol, "message": "Symbol not found in any project." }));
     }
-    text_content(&answers.join("\n\n"))
+    text_content(&cap_text(&answers.join("\n\n"), MAX_TEXT_BYTES))
 }
 
 pub(crate) fn handle_deps(args: &Value) -> Value {
@@ -146,7 +133,7 @@ pub(crate) fn handle_impact(args: &Value) -> Value {
         .get("depth")
         .and_then(|v| v.as_u64())
         .unwrap_or(5) as usize;
-    let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(100) as usize;
+    let limit = usize_arg(args, "limit", LIMIT_IMPACT);
     with_graph(args, |gq, _proj| {
         let impacted = gq.impact(file, depth);
         text_content(&render::impact(file, depth, &impacted, limit))
@@ -195,7 +182,7 @@ pub(crate) fn handle_fn_impact(args: &Value) -> Value {
         None => return err_text("Missing required parameter: symbol"),
     };
     let file_filter = args.get("file").and_then(|v| v.as_str());
-    let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(50) as usize;
+    let limit = usize_arg(args, "limit", LIMIT_FN_IMPACT);
     let include_content = args.get("include_content").and_then(|v| v.as_bool()).unwrap_or(false);
     with_graph(args, |gq, _proj| {
         let callers = gq.callers_filtered(symbol, file_filter);
@@ -221,9 +208,8 @@ pub(crate) fn handle_map(args: &Value) -> Value {
 
 pub(crate) fn handle_cycles(args: &Value) -> Value {
     let include_tests = args.get("include_tests").and_then(|v| v.as_bool()).unwrap_or(false);
-    let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
+    let limit = usize_arg(args, "limit", LIMIT_CYCLES);
     with_graph(args, |gq, _proj| {
-        let pairs = gq.detect_cycles();
-        text_content(&render::cycles(&pairs, include_tests, limit))
+        text_content(&render::cycles(&gq.file_dependency_edges(), include_tests, limit))
     })
 }

@@ -1,5 +1,6 @@
 mod formatting;
 mod graph_helpers;
+mod path_kind;
 mod render;
 mod search_helpers;
 mod export_helpers;

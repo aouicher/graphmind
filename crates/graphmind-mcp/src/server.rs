@@ -68,7 +68,7 @@ pub fn tool_defs() -> Vec<Tool> {
             "properties": {
                 "file": { "type": "string", "description": "File path" },
                 "depth": { "type": "integer", "description": "Max traversal depth (default 5)" },
-                "limit": { "type": "integer", "description": "Max files listed (default 100)" },
+                "limit": { "type": "integer", "description": "Max files listed, sorted by path (default 100; 0 counts as 1)" },
                 "project": { "type": "string", "description": "Project slug or absolute checkout path (optional)" }
             },
             "required": ["file"]
@@ -79,7 +79,7 @@ pub fn tool_defs() -> Vec<Tool> {
                 "symbol": { "type": "string", "description": "Function name" },
                 "file": { "type": "string", "description": "Filter by file path to disambiguate common symbol names" },
                 "limit": { "type": "integer", "description": "Max callers and files listed (default 50)" },
-                "include_content": { "type": "boolean", "description": "Include each caller's source, 40 lines at most (default false)" },
+                "include_content": { "type": "boolean", "description": "Include each caller's source, 100 lines at most (longer ones show their first 60 and last 20) (default false)" },
                 "project": { "type": "string", "description": "Project slug or absolute checkout path (optional)" }
             },
             "required": ["symbol"]
@@ -91,7 +91,7 @@ pub fn tool_defs() -> Vec<Tool> {
                 "project": { "type": "string", "description": "Project slug or absolute checkout path (optional)" }
             }
         })),
-        make_tool("gm_cycles", "Detects circular import/dependency chains between files in the project. Returns each cycle as A -> B -> A, grouped, test and doc files excluded by default. Use when diagnosing build issues, layering violations, or before major refactors.", json!({
+        make_tool("gm_cycles", "Detects circular dependencies between files in the project. Reports groups of files that depend on each other (any loop length, calls and imports), each with one concrete cycle; test and doc files excluded by default. Use when diagnosing build issues, layering violations, or before major refactors.", json!({
             "type": "object",
             "properties": {
                 "include_tests": { "type": "boolean", "description": "Also report cycles through test and documentation files (default false)" },
@@ -182,7 +182,7 @@ pub fn tool_defs() -> Vec<Tool> {
             "properties": {
                 "symbol": { "type": "string", "description": "Symbol name to find" },
                 "limit": { "type": "integer", "description": "Max matches listed per project (default 5)" },
-                "include_content": { "type": "boolean", "description": "Include each match's source, 40 lines at most (default false)" }
+                "include_content": { "type": "boolean", "description": "Include each match's source, 100 lines at most (longer ones show their first 60 and last 20) (default false)" }
             },
             "required": ["symbol"]
         })),

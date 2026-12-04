@@ -11,15 +11,54 @@ pub(crate) const MAX_RESPONSE_BYTES: usize = 800_000;
 
 /// Ceiling for the compact text answers: about 10k tokens, well under what a client shows.
 pub(crate) const MAX_TEXT_BYTES: usize = 40_000;
+/// Ceiling for `gm_context`, which is read at every session start.
+pub(crate) const CONTEXT_MAX_BYTES: usize = 8_000;
+
+/// Defaults of the `limit` argument, shared by the handlers and the tool schemas.
+pub(crate) const LIMIT_EDGES: usize = 15;
+pub(crate) const LIMIT_MATCHES: usize = 5;
+pub(crate) const LIMIT_FN_IMPACT: usize = 50;
+pub(crate) const LIMIT_IMPACT: usize = 100;
+pub(crate) const LIMIT_CROSS: usize = 5;
+pub(crate) const LIMIT_CYCLES: usize = 20;
+
+/// A positive integer argument; `0` counts as `1` so that no list comes back empty on purpose.
+pub(crate) fn usize_arg(args: &Value, key: &str, default: usize) -> usize {
+    args.get(key).and_then(Value::as_u64).map_or(default, |n| (n as usize).max(1))
+}
+
+/// `text` cut to at most `max` bytes, on a char boundary.
+pub(crate) fn cut_at_char_boundary(text: &str, max: usize) -> &str {
+    &text[..text.floor_char_boundary(max)]
+}
 
 /// `text` cut at the last whole line within `max` bytes, with a note saying so.
 pub(crate) fn cap_text(text: &str, max: usize) -> String {
     if text.len() <= max {
         return text.to_string();
     }
-    let head = &text[..text.floor_char_boundary(max)];
+    let head = cut_at_char_boundary(text, max);
     let head = head.rfind('\n').map_or(head, |i| &head[..i]);
-    format!("{head}\n\n… output cut at {max} bytes ({} total). Narrow the query (file=, kind=, limit=).", text.len())
+    format!("{head}\n\n… output cut at {max} bytes ({} total).", text.len())
+}
+
+/// Source lines kept in full; longer symbols show their first and last lines.
+const SOURCE_FULL_LINES: usize = 100;
+const SOURCE_HEAD_LINES: usize = 60;
+const SOURCE_TAIL_LINES: usize = 20;
+
+/// Pushes `content` as a fenced block, shortened to its head and tail past 100 lines. The one
+/// way any tool shows source.
+pub(crate) fn push_source(lines: &mut Vec<String>, content: Option<&str>) {
+    let Some(content) = content.filter(|c| !c.is_empty()) else { return };
+    let all: Vec<&str> = content.lines().collect();
+    if all.len() <= SOURCE_FULL_LINES {
+        lines.push(format!("\n```\n{content}\n```"));
+        return;
+    }
+    let head = all[..SOURCE_HEAD_LINES].join("\n");
+    let tail = all[all.len() - SOURCE_TAIL_LINES..].join("\n");
+    lines.push(format!("\n```\n{head}\n// ... ({} lines total)\n{tail}\n```", all.len()));
 }
 
 pub(crate) fn text_content(text: &str) -> Value {
@@ -41,7 +80,7 @@ pub(crate) fn truncate_response(v: &Value) -> Value {
         Some(o) => o,
         None => {
             let s = serde_json::to_string_pretty(v).unwrap_or_default();
-            let truncated = &s[..s.floor_char_boundary(MAX_RESPONSE_BYTES)];
+            let truncated = cut_at_char_boundary(&s, MAX_RESPONSE_BYTES);
             return text_content(&format!("{truncated}\n\n⚠ Response truncated. Use limit/offset parameters to paginate."));
         }
     };
@@ -71,7 +110,7 @@ pub(crate) fn truncate_response(v: &Value) -> Value {
     let result = Value::Object(shrunk);
     let pretty = serde_json::to_string_pretty(&result).unwrap_or_default();
     if pretty.len() > MAX_RESPONSE_BYTES {
-        let truncated = &pretty[..pretty.floor_char_boundary(MAX_RESPONSE_BYTES)];
+        let truncated = cut_at_char_boundary(&pretty, MAX_RESPONSE_BYTES);
         text_content(&format!("{truncated}\n\n⚠ Response truncated. Use limit/offset parameters to paginate."))
     } else {
         text_content(&pretty)

@@ -5,8 +5,11 @@ use graphmind_memory::store::MemoryStore;
 use serde_json::Value;
 
 use crate::formatting::{err_text, format_local_time, text_content};
+
+/// Memory entries listed by `gm_context`.
+const LIMIT_CONTEXT_MEMORY: usize = 10;
 use crate::graph_helpers::{resolve_project, with_graph};
-use crate::render;
+use crate::render::{self, GraphState};
 
 pub(crate) fn handle_list_projects(_args: &Value) -> Value {
     let projects = graphmind_config::Registry::list();
@@ -56,20 +59,24 @@ pub(crate) fn handle_context(args: &Value) -> Value {
     };
 
     let db_path = graphmind_config::paths::graph_db_path(&proj.slug);
-    let conn = db_path
-        .exists()
-        .then(|| init_database(&db_path.to_string_lossy()).ok())
-        .flatten();
+    let conn = db_path.exists().then(|| init_database(&db_path.to_string_lossy()));
     let graph = conn.as_ref().map(|c| {
-        let gq = GraphQueries::new(c);
-        (gq.stats(), gq.language_breakdown())
+        c.as_ref().map(|c| {
+            let gq = GraphQueries::new(c);
+            (gq.stats(), gq.language_breakdown())
+        })
     });
+    let state = match &graph {
+        None => GraphState::Missing,
+        Some(Err(_)) => GraphState::Unreadable,
+        Some(Ok((stats, langs))) => GraphState::Ready(stats, langs),
+    };
 
     let store = MemoryStore::new(&graphmind_config::paths::memory_dir());
     let recent_memory: Vec<_> = store
         .list(Some(&graphmind_config::Registry::memory_key(&proj.slug)))
         .into_iter()
-        .take(10)
+        .take(LIMIT_CONTEXT_MEMORY)
         .collect();
     let cl_store = CrossLinkStore::new(&graphmind_config::paths::cross_links_path());
     let cross_links = cl_store.find_by_project(&proj.slug);
@@ -77,7 +84,7 @@ pub(crate) fn handle_context(args: &Value) -> Value {
     text_content(&render::context(
         &proj.slug,
         &proj.path,
-        graph.as_ref().map(|(s, l)| (s, l.as_slice())),
+        state,
         &recent_memory,
         &cross_links,
         super::update_notice().as_deref(),

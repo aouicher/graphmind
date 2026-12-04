@@ -1,29 +1,17 @@
 //! Compact text answers for the graph tools that used to return raw JSON embedding source:
 //! name, kind, `file:line` and signature per symbol, source only on request, bounded size.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 
-use graphmind_db::queries::{CyclePair, LanguageCount, Stats, SymbolRow, SymbolWithEdge};
+use graphmind_db::queries::{LanguageCount, Stats, SymbolRow, SymbolWithEdge};
 use graphmind_memory::cross_links::CrossLink;
 use graphmind_memory::store::MemoryEntry;
 use serde::Serialize;
 
-use crate::formatting::{cap_text, one_line, symbol_line, MAX_TEXT_BYTES};
-
-/// Source lines shown per symbol when `include_content` is set.
-const MAX_SOURCE_LINES: usize = 40;
-
-fn push_source(lines: &mut Vec<String>, content: Option<&str>) {
-    let Some(content) = content.filter(|c| !c.is_empty()) else { return };
-    let all: Vec<&str> = content.lines().collect();
-    let shown = all[..all.len().min(MAX_SOURCE_LINES)].join("\n");
-    let more = if all.len() > MAX_SOURCE_LINES {
-        format!("\n// ... ({} lines total)", all.len())
-    } else {
-        String::new()
-    };
-    lines.push(format!("```\n{shown}{more}\n```"));
-}
+use crate::formatting::{
+    cap_text, one_line, push_source, symbol_line, CONTEXT_MAX_BYTES, MAX_TEXT_BYTES, SIGNATURE_CHARS,
+};
+use crate::path_kind::is_test_or_doc;
 
 fn more_note(hidden: usize, what: &str) -> Option<String> {
     (hidden > 0).then(|| format!("  … +{hidden} more {what} (raise limit)"))
@@ -53,8 +41,10 @@ pub(crate) fn fn_impact(symbol: &str, callers: &[SymbolWithEdge], limit: usize, 
     cap_text(&lines.join("\n"), MAX_TEXT_BYTES)
 }
 
-/// `gm_impact`: the files that transitively depend on `file`.
+/// `gm_impact`: the files that transitively depend on `file`, by path so a cut list is stable.
 pub(crate) fn impact(file: &str, depth: usize, impacted: &[String], limit: usize) -> String {
+    let mut impacted = impacted.to_vec();
+    impacted.sort();
     let mut lines = vec![format!(">> impact {file} (depth {depth}): {} files\n", impacted.len())];
     lines.extend(impacted.iter().take(limit).map(|f| format!("  {f}")));
     lines.extend(more_note(impacted.len().saturating_sub(limit), "files"));
@@ -93,105 +83,162 @@ fn enum_name<T: Serialize>(value: &T) -> String {
 
 /// Characters of a memory entry shown by `gm_context`; `gm_memory_search` has the rest.
 const MEMORY_PREVIEW_CHARS: usize = 240;
-const CONTEXT_MAX_BYTES: usize = 8_000;
 const CONTEXT_MAX_LINKS: usize = 15;
 
-/// `gm_context`: session bootstrap, bounded by [`CONTEXT_MAX_BYTES`].
+/// What `gm_context` knows about the project's graph.
+pub(crate) enum GraphState<'a> {
+    Missing,
+    Unreadable,
+    Ready(&'a Stats, &'a [LanguageCount]),
+}
+
+/// `gm_context`: session bootstrap, bounded by [`CONTEXT_MAX_BYTES`]. The update notice comes
+/// right after the header so the cut never drops it.
 pub(crate) fn context(
     slug: &str,
     path: &str,
-    graph: Option<(&Stats, &[LanguageCount])>,
+    graph: GraphState<'_>,
     memory: &[MemoryEntry],
     links: &[CrossLink],
     update_notice: Option<&str>,
 ) -> String {
     let mut lines = vec![format!(">> context [{slug}]\n  Path: {path}")];
+    lines.extend(update_notice.map(|n| format!("  {n}")));
     match graph {
-        Some((stats, langs)) => {
+        GraphState::Ready(stats, langs) => {
             lines.push(format!("  Graph: {} symbols, {} edges, {} files", stats.symbols, stats.edges, stats.files));
             let langs: Vec<String> = langs.iter().map(|l| format!("{} ({})", l.language, l.count)).collect();
             lines.push(format!("  Languages: {}", langs.join(", ")));
         }
-        None => lines.push("  Graph: none (run `graphmind build`)".to_string()),
+        GraphState::Missing => lines.push("  Graph: none (run `graphmind build`)".to_string()),
+        GraphState::Unreadable => lines.push("  Graph: unreadable (the database failed to open)".to_string()),
     }
     if !memory.is_empty() {
         lines.push(format!("\nRecent memory ({}):", memory.len()));
         for m in memory {
             let id: String = m.id.chars().take(8).collect();
-            lines.push(format!("  {id} [{}] {}", enum_name(&m.entry_type), one_line(&m.content, MEMORY_PREVIEW_CHARS)));
+            let star = if m.is_priority() { "★ " } else { "" };
+            let tags = if m.tags.is_empty() { String::new() } else { format!(" #{}", m.tags.join(" #")) };
+            lines.push(format!(
+                "  {star}{id} [{}] {}{tags}",
+                enum_name(&m.entry_type),
+                one_line(&m.content, MEMORY_PREVIEW_CHARS)
+            ));
         }
     }
     if !links.is_empty() {
         lines.push(format!("\nCross links ({}):", links.len()));
         for l in links.iter().take(CONTEXT_MAX_LINKS) {
-            lines.push(format!("  {} -> {} [{}] {}", l.from, l.to, enum_name(&l.link_type), one_line(&l.reason, 120)));
+            lines.push(format!("  {} -> {} [{}] {}", l.from, l.to, enum_name(&l.link_type), one_line(&l.reason, SIGNATURE_CHARS)));
         }
         lines.extend(more_note(links.len().saturating_sub(CONTEXT_MAX_LINKS), "links (gm_cross_links)"));
-    }
-    if let Some(notice) = update_notice {
-        lines.push(format!("\n{notice}"));
     }
     cap_text(&lines.join("\n"), CONTEXT_MAX_BYTES)
 }
 
-pub(crate) fn is_test_or_doc(path: &str) -> bool {
-    let lower = path.to_lowercase();
-    let name = lower.rsplit('/').next().unwrap_or(&lower);
-    let doc_ext = [".md", ".mdx", ".txt", ".rst", ".adoc"].iter().any(|e| name.ends_with(e));
-    let test_dir = lower
-        .split('/')
-        .any(|seg| matches!(seg, "tests" | "test" | "__tests__" | "spec" | "specs" | "__mocks__"));
-    let test_name = name.starts_with("test_")
-        || [".test.", ".spec.", "_test.", "_spec."].iter().any(|m| name.contains(m));
-    doc_ext || test_dir || test_name
-}
-
-fn find(parent: &mut BTreeMap<String, String>, x: &str) -> String {
-    let mut root = x.to_string();
-    while let Some(p) = parent.get(&root).filter(|p| **p != root) {
-        root = p.clone();
+/// Strongly connected components of size > 1 (Kosaraju, iterative), each sorted, biggest first.
+fn cycle_groups(edges: &BTreeSet<(&str, &str)>) -> Vec<Vec<String>> {
+    let mut out: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut back: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (a, b) in edges {
+        out.entry(a).or_default().push(b);
+        back.entry(b).or_default().push(a);
+        out.entry(b).or_default();
+        back.entry(a).or_default();
     }
-    let mut node = x.to_string();
-    while node != root {
-        node = parent.insert(node, root.clone()).unwrap_or_else(|| root.clone());
-    }
-    root
-}
-
-/// `gm_cycles`: mutual file pairs grouped into cycles, tests and docs left out unless asked.
-pub(crate) fn cycles(pairs: &[CyclePair], include_tests: bool, limit: usize) -> String {
-    let mut edges: BTreeSet<(&str, &str)> = BTreeSet::new();
-    for p in pairs {
-        let (a, b) = (p.from_file.as_str(), p.to_file.as_str());
-        if a == b || (!include_tests && (is_test_or_doc(a) || is_test_or_doc(b))) {
+    // First pass: finishing order on the graph.
+    let mut order: Vec<&str> = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::new();
+    for &start in out.keys() {
+        if !seen.insert(start) {
             continue;
         }
-        edges.insert(if a < b { (a, b) } else { (b, a) });
+        let mut stack = vec![(start, 0usize)];
+        while let Some((node, i)) = stack.pop() {
+            if let Some(&next) = out[node].get(i) {
+                stack.push((node, i + 1));
+                if seen.insert(next) {
+                    stack.push((next, 0));
+                }
+            } else {
+                order.push(node);
+            }
+        }
     }
-    let mut parent: BTreeMap<String, String> = BTreeMap::new();
-    for (a, b) in &edges {
-        let (ra, rb) = (find(&mut parent, a), find(&mut parent, b));
-        parent.insert(ra, rb);
+    // Second pass: components on the reversed graph, latest finisher first.
+    let mut assigned: HashSet<&str> = HashSet::new();
+    let mut groups: Vec<Vec<String>> = Vec::new();
+    for &root in order.iter().rev() {
+        if !assigned.insert(root) {
+            continue;
+        }
+        let (mut group, mut stack) = (vec![root], vec![root]);
+        while let Some(node) = stack.pop() {
+            for &prev in &back[node] {
+                if assigned.insert(prev) {
+                    group.push(prev);
+                    stack.push(prev);
+                }
+            }
+        }
+        if group.len() > 1 {
+            group.sort_unstable();
+            groups.push(group.into_iter().map(str::to_owned).collect());
+        }
     }
-    let mut groups: BTreeMap<String, Vec<(&str, &str)>> = BTreeMap::new();
-    for (a, b) in &edges {
-        groups.entry(find(&mut parent, a)).or_default().push((a, b));
-    }
-    // Biggest groups first: they are the tangles worth looking at.
-    let mut groups: Vec<Vec<(&str, &str)>> = groups.into_values().collect();
-    groups.sort_by(|x, y| y.len().cmp(&x.len()).then_with(|| x[0].cmp(&y[0])));
+    groups.sort_by(|x, y| y.len().cmp(&x.len()).then_with(|| x.cmp(y)));
+    groups
+}
 
+/// The shortest cycle through the first file of `group`, as `a -> b -> ... -> a`.
+fn example_cycle(group: &[String], edges: &BTreeSet<(&str, &str)>) -> String {
+    let members: HashSet<&str> = group.iter().map(String::as_str).collect();
+    let start = group[0].as_str();
+    let mut parent: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut queue = VecDeque::from([start]);
+    while let Some(node) = queue.pop_front() {
+        for (_, next) in edges.range((node, "")..).take_while(|(from, _)| *from == node) {
+            if !members.contains(next) {
+                continue;
+            }
+            if *next == start {
+                let mut path = vec![start, node];
+                let mut at = node;
+                while at != start {
+                    at = parent[at];
+                    path.push(at);
+                }
+                path.reverse();
+                path.dedup();
+                return path.join(" -> ");
+            }
+            if !parent.contains_key(next) {
+                parent.insert(next, node);
+                queue.push_back(next);
+            }
+        }
+    }
+    group.join(" -> ")
+}
+
+/// `gm_cycles`: groups of files that depend on each other, with one concrete cycle each. Tests
+/// and docs are left out unless asked. `edges` are (importing file, imported file) pairs.
+pub(crate) fn cycles(edges: &[(String, String)], include_tests: bool, limit: usize) -> String {
+    let edges: BTreeSet<(&str, &str)> = edges
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .filter(|(a, b)| a != b && (include_tests || !(is_test_or_doc(a) || is_test_or_doc(b))))
+        .collect();
+    let groups = cycle_groups(&edges);
     let scope = if include_tests { "" } else { " (tests and docs excluded; include_tests=true adds them)" };
     if groups.is_empty() {
-        return format!(">> no import cycles{scope}");
+        return format!(">> no dependency cycles{scope}");
     }
-    let mut lines = vec![format!(">> {} import cycles in {} groups{scope}\n", edges.len(), groups.len())];
-    for group in groups.iter().take(limit) {
-        let files: BTreeSet<&str> = group.iter().flat_map(|(a, b)| [*a, *b]).collect();
-        if group.len() > 1 {
-            lines.push(format!("Tangle of {} files:", files.len()));
-        }
-        lines.extend(group.iter().map(|(a, b)| format!("  {a} -> {b} -> {a}")));
+    let mut lines = vec![format!(">> {} dependency cycle groups{scope}", groups.len())];
+    for (i, group) in groups.iter().take(limit).enumerate() {
+        lines.push(format!("\nGroup {}: {} files", i + 1, group.len()));
+        lines.push(format!("  files: {}", group.join(", ")));
+        lines.push(format!("  e.g. {}", example_cycle(group, &edges)));
     }
     lines.extend(more_note(groups.len().saturating_sub(limit), "groups"));
     cap_text(&lines.join("\n"), MAX_TEXT_BYTES)
@@ -201,61 +248,69 @@ pub(crate) fn cycles(pairs: &[CyclePair], include_tests: bool, limit: usize) -> 
 mod tests {
     use super::*;
 
-    fn pair(a: &str, b: &str) -> CyclePair {
-        CyclePair { from_file: a.into(), to_file: b.into() }
+    fn edges(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
     }
 
     #[test]
-    fn cycles_group_mutual_pairs_and_drop_tests_and_docs() {
-        let pairs = [
-            pair("src/a.ts", "src/b.ts"),
-            pair("src/b.ts", "src/a.ts"),
-            pair("src/b.ts", "src/c.ts"),
-            pair("src/c.ts", "src/b.ts"),
-            pair("src/x.ts", "src/y.ts"),
-            pair("src/y.ts", "src/x.ts"),
-            pair("src/a.ts", "tests/a.test.ts"),
-            pair("tests/a.test.ts", "src/a.ts"),
-            pair("README.md", "docs/guide.md"),
-            pair("docs/guide.md", "README.md"),
-        ];
-        let out = cycles(&pairs, false, 20);
-        assert!(out.contains("3 import cycles in 2 groups"), "{out}");
-        assert!(out.contains("Tangle of 3 files"), "{out}");
-        assert!(out.contains("src/a.ts -> src/b.ts -> src/a.ts"), "{out}");
-        assert!(out.contains("src/x.ts -> src/y.ts -> src/x.ts"), "{out}");
-        assert!(!out.contains("test") || out.contains("tests and docs excluded"), "{out}");
-        assert!(!out.contains("README"), "{out}");
-        // Each mutual pair is one cycle, not two.
-        assert_eq!(out.matches("src/x.ts -> src/y.ts").count(), 1, "{out}");
+    fn cycles_find_loops_of_any_length_and_group_them() {
+        let e = edges(&[
+            ("src/a.ts", "src/b.ts"),
+            ("src/b.ts", "src/c.ts"),
+            ("src/c.ts", "src/a.ts"),
+            ("src/x.ts", "src/y.ts"),
+            ("src/y.ts", "src/x.ts"),
+            ("src/a.ts", "src/z.ts"),
+            ("src/a.ts", "tests/a.test.ts"),
+            ("tests/a.test.ts", "src/a.ts"),
+            ("README.md", "docs/guide.md"),
+            ("docs/guide.md", "README.md"),
+        ]);
+        let expected = "\
+>> 2 dependency cycle groups (tests and docs excluded; include_tests=true adds them)
 
-        let all = cycles(&pairs, true, 20);
-        assert!(all.contains("tests/a.test.ts"), "{all}");
-        assert!(all.contains("README.md"), "{all}");
+Group 1: 3 files
+  files: src/a.ts, src/b.ts, src/c.ts
+  e.g. src/a.ts -> src/b.ts -> src/c.ts -> src/a.ts
+
+Group 2: 2 files
+  files: src/x.ts, src/y.ts
+  e.g. src/x.ts -> src/y.ts -> src/x.ts";
+        assert_eq!(cycles(&e, false, 20), expected);
+
+        let all = cycles(&e, true, 20);
+        assert!(all.starts_with(">> 3 dependency cycle groups\n"), "{all}");
+        assert!(all.contains("tests/a.test.ts") && all.contains("README.md"), "{all}");
     }
 
     #[test]
     fn cycles_limit_caps_groups() {
-        let mut pairs = Vec::new();
-        for i in 0..5 {
-            pairs.push(pair(&format!("src/f{i}a.rs"), &format!("src/f{i}b.rs")));
-            pairs.push(pair(&format!("src/f{i}b.rs"), &format!("src/f{i}a.rs")));
-        }
+        let pairs: Vec<(String, String)> = (0..5)
+            .flat_map(|i| {
+                let (a, b) = (format!("src/f{i}a.rs"), format!("src/f{i}b.rs"));
+                [(a.clone(), b.clone()), (b, a)]
+            })
+            .collect();
         let out = cycles(&pairs, false, 2);
         assert!(out.contains("+3 more groups"), "{out}");
+        assert_eq!(out.matches("\nGroup ").count(), 2, "{out}");
     }
 
     #[test]
     fn no_cycles_says_so() {
-        assert!(cycles(&[], false, 20).starts_with(">> no import cycles"));
+        assert_eq!(
+            cycles(&edges(&[("a.rs", "b.rs")]), false, 20),
+            ">> no dependency cycles (tests and docs excluded; include_tests=true adds them)"
+        );
     }
 
     #[test]
-    fn impact_is_capped_with_a_footer() {
-        let files: Vec<String> = (0..10).map(|i| format!("src/f{i}.rs")).collect();
+    fn impact_is_sorted_then_capped_with_a_footer() {
+        let files: Vec<String> = [7, 2, 9, 0, 5, 1, 8, 3, 6, 4].iter().map(|i| format!("src/f{i}.rs")).collect();
         let out = impact("src/lib.rs", 5, &files, 3);
-        assert!(out.starts_with(">> impact src/lib.rs (depth 5): 10 files"));
-        assert!(out.contains("+7 more files"));
-        assert_eq!(out.matches("src/f").count(), 3);
+        assert_eq!(
+            out,
+            ">> impact src/lib.rs (depth 5): 10 files\n\n  src/f0.rs\n  src/f1.rs\n  src/f2.rs\n  … +7 more files (raise limit)"
+        );
     }
 }

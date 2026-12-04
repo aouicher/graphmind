@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::path::Path;
 use std::process::Command;
 
-use crate::formatting::{err_text, json_text, text_content};
+use crate::formatting::{err_text, json_text, text_content, usize_arg, LIMIT_CROSS};
 use crate::graph_helpers::{all_project_slugs, explicit_project, resolve_project};
 use crate::render;
 
@@ -15,7 +15,7 @@ pub(crate) fn handle_cross_query(args: &Value) -> Value {
         None => return err_text("Missing required parameter: symbol"),
     };
 
-    let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(5) as usize;
+    let limit = usize_arg(args, "limit", LIMIT_CROSS);
     let include_content = args.get("include_content").and_then(|v| v.as_bool()).unwrap_or(false);
     let slugs = all_project_slugs();
     let mut results = Vec::new();

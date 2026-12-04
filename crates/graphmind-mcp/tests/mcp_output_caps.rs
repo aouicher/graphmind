@@ -23,7 +23,8 @@ fn write(root: &Path, file: &str, body: &str) {
 }
 
 /// A built project `big` with 30 `create` functions of ~60 lines, a caller of `target`, and
-/// import cycles: a<->b, b<->c (one tangle), x<->y, and one through a test file.
+/// four more callers of `target`, and import cycles: a->b->c->a (one group), x<->y, and one
+/// through a test file.
 fn with_big_project(f: impl FnOnce()) {
     let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let home = tempfile::tempdir().unwrap();
@@ -35,18 +36,15 @@ fn with_big_project(f: impl FnOnce()) {
     }
     write(&root, "src/target.ts", "export function target(): number {\n  return 1;\n}\n");
     write(&root, "src/user.ts", &format!("import {{ target }} from './target';\nexport function useTarget(): number {{\n  const marker = '{BODY_MARKER}';\n  return target() + marker.length;\n}}\n"));
-    let cyc = |name: &str, other: &str| {
+    for i in 0..4 {
+        write(&root, &format!("src/dep{i}.ts"), &format!("import {{ target }} from './target';\nexport function dep{i}(): number {{\n  return target();\n}}\n"));
+    }
+    let calls = |name: &str, other: &str| {
         format!("import {{ {other}Fn }} from './{other}';\nexport function {name}Fn(): number {{\n  return {other}Fn();\n}}\n")
     };
-    for (a, b) in [("a", "b"), ("b", "c"), ("x", "y")] {
-        write(&root, &format!("src/{a}.ts"), &cyc(a, b));
-        if a != "b" {
-            write(&root, &format!("src/{b}.ts"), &cyc(b, a));
-        }
+    for (a, b) in [("a", "b"), ("b", "c"), ("c", "a"), ("x", "y"), ("y", "x")] {
+        write(&root, &format!("src/{a}.ts"), &calls(a, b));
     }
-    // b calls both a and c.
-    write(&root, "src/b.ts", "import { aFn } from './a';\nimport { cFn } from './c';\nexport function bFn(): number {\n  return aFn() + cFn();\n}\n");
-    write(&root, "src/c.ts", "import { bFn } from './b';\nexport function cFn(): number {\n  return bFn();\n}\n");
     write(&root, "src/p.ts", "import { tFn } from '../tests/p.test';\nexport function pFn(): number {\n  return tFn();\n}\n");
     write(&root, "tests/p.test.ts", "import { pFn } from '../src/p';\nexport function tFn(): number {\n  return pFn();\n}\n");
 
@@ -114,7 +112,7 @@ fn gm_fn_output_is_size_capped_even_with_a_big_limit() {
 fn gm_fn_impact_is_compact_text_without_source() {
     with_big_project(|| {
         let out = text(&dispatch_tool("gm_fn_impact", &json!({ "symbol": "target", "project": "big" })));
-        assert!(out.starts_with(">> fn_impact target: 1 callers in 1 files"), "{out}");
+        assert!(out.starts_with(">> fn_impact target: 5 callers in 5 files"), "{out}");
         assert!(out.contains("useTarget [Function] src/user.ts:2"), "{out}");
         assert!(!out.contains(BODY_MARKER), "source leaked: {out}");
         assert!(serde_json::from_str::<Value>(&out).is_err(), "still JSON: {out}");
@@ -128,8 +126,16 @@ fn gm_fn_impact_is_compact_text_without_source() {
 fn gm_impact_is_compact_text() {
     with_big_project(|| {
         let out = text(&dispatch_tool("gm_impact", &json!({ "file": "src/target.ts", "project": "big" })));
-        assert!(out.starts_with(">> impact src/target.ts (depth 5): 1 files"), "{out}");
+        assert!(out.starts_with(">> impact src/target.ts (depth 5): 5 files"), "{out}");
         assert!(out.contains("src/user.ts"), "{out}");
+
+        // More dependents than the limit: the same sorted prefix every time.
+        let capped = || text(&dispatch_tool("gm_impact", &json!({ "file": "src/target.ts", "project": "big", "limit": 2 })));
+        let first = capped();
+        assert_eq!(first, capped());
+        let listed: Vec<&str> = first.lines().filter(|l| l.starts_with("  src/")).collect();
+        assert_eq!(listed, ["  src/dep0.ts", "  src/dep1.ts"], "{first}");
+        assert!(first.contains("+3 more files"), "{first}");
     });
 }
 
@@ -163,7 +169,9 @@ fn gm_context_is_bounded_text() {
         assert!(out.starts_with(">> context [big]"), "{out}");
         assert!(out.contains("Graph: ") && out.contains("symbols"), "{out}");
         assert!(out.contains("Recent memory (10):"), "{out}");
-        assert!(out.len() < 8_300, "{} bytes", out.len());
+        let entries: Vec<&str> = out.lines().filter(|l| l.contains("[decision]")).collect();
+        assert_eq!(entries.len(), 10, "{out}");
+        assert!(entries.iter().all(|l| l.len() < 300), "memory entries are not cut: {out}");
         assert!(serde_json::from_str::<Value>(&out).is_err(), "still JSON: {out}");
     });
 }
@@ -172,14 +180,20 @@ fn gm_context_is_bounded_text() {
 fn gm_cycles_groups_cycles_and_skips_tests() {
     with_big_project(|| {
         let out = text(&dispatch_tool("gm_cycles", &json!({ "project": "big" })));
-        assert!(out.contains("src/a.ts -> src/b.ts -> src/a.ts"), "{out}");
-        assert!(out.contains("src/b.ts -> src/c.ts -> src/b.ts"), "{out}");
-        assert!(out.contains("Tangle of 3 files"), "{out}");
-        assert!(out.contains("src/x.ts -> src/y.ts -> src/x.ts"), "{out}");
-        assert!(!out.contains("p.test.ts") && !out.contains("src/p.ts"), "{out}");
+        let expected = "\
+>> 2 dependency cycle groups (tests and docs excluded; include_tests=true adds them)
+
+Group 1: 3 files
+  files: src/a.ts, src/b.ts, src/c.ts
+  e.g. src/a.ts -> src/b.ts -> src/c.ts -> src/a.ts
+
+Group 2: 2 files
+  files: src/x.ts, src/y.ts
+  e.g. src/x.ts -> src/y.ts -> src/x.ts";
+        assert_eq!(out, expected);
 
         let out = text(&dispatch_tool("gm_cycles", &json!({ "project": "big", "include_tests": true })));
-        assert!(out.contains("tests/p.test.ts"), "{out}");
+        assert!(out.contains("files: src/p.ts, tests/p.test.ts"), "{out}");
     });
 }
 
@@ -191,5 +205,28 @@ fn limit_zero_still_shows_the_definition_and_the_star_path_is_capped() {
         let out = text(&dispatch_tool("gm_fn", &json!({ "symbol": "create", "project": "*" })));
         assert_eq!(out.matches("create [Function]").count(), 5, "{out}");
         assert!(out.contains("25 more matching symbols"), "{out}");
+    });
+}
+
+#[test]
+fn limit_zero_lists_one_item_everywhere() {
+    with_big_project(|| {
+        let out = text(&dispatch_tool("gm_cross_query", &json!({ "symbol": "create", "limit": 0 })));
+        assert_eq!(out.matches("create [Function]").count(), 1, "{out}");
+        let out = text(&dispatch_tool("gm_impact", &json!({ "file": "src/target.ts", "project": "big", "limit": 0 })));
+        assert!(out.contains("+4 more files"), "{out}");
+        let out = text(&dispatch_tool("gm_fn_impact", &json!({ "symbol": "target", "project": "big", "limit": 0 })));
+        assert!(out.contains("+4 more callers"), "{out}");
+    });
+}
+
+#[test]
+fn star_is_one_capped_text_answer_even_for_json() {
+    with_big_project(|| {
+        let out = text(&dispatch_tool("gm_fn", &json!({ "symbol": "create", "project": "*", "format": "json" })));
+        assert!(serde_json::from_str::<Value>(&out).is_err(), "several JSON documents: {out}");
+        assert!(out.starts_with("# create [big]"), "{out}");
+        let out = text(&dispatch_tool("gm_fn", &json!({ "symbol": "create", "project": "*", "limit": 30 })));
+        assert!(out.len() < 41_000, "{} bytes", out.len());
     });
 }
