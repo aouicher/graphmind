@@ -5,7 +5,7 @@ use graphmind_db::queries::GraphQueries;
 use graphmind_db::schema::init_database;
 use serde_json::{json, Value};
 
-use crate::formatting::{compact_edge_line, compact_symbol_line, err_text, json_text, text_content};
+use crate::formatting::{compact_symbol_line, err_text, json_text, text_content};
 use crate::graph_helpers::{all_project_slugs, compact_edges, explicit_project, resolve_project};
 use crate::search_helpers::{fuse_fts_and_semantic, load_embed_engine, FusedResult};
 
@@ -269,7 +269,7 @@ pub(crate) fn handle_search(args: &Value) -> Value {
                                         compact_callers.len()
                                     ));
                                     for c in compact_callers.iter().take(10) {
-                                        lines.push(format!("    ← {}", compact_edge_line(c)));
+                                        lines.push(format!("    ← {}", compact_symbol_line(c)));
                                     }
                                     if compact_callers.len() > 10 {
                                         lines.push(format!(
@@ -284,7 +284,7 @@ pub(crate) fn handle_search(args: &Value) -> Value {
                                         compact_callees.len()
                                     ));
                                     for c in compact_callees.iter().take(10) {
-                                        lines.push(format!("    → {}", compact_edge_line(c)));
+                                        lines.push(format!("    → {}", compact_symbol_line(c)));
                                     }
                                     if compact_callees.len() > 10 {
                                         lines.push(format!(

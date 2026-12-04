@@ -6,8 +6,7 @@ use serde_json::{json, Value};
 use super::file_page::{page, PageRequest, MAX_FILE_BYTES};
 use crate::formatting::{err_text, json_text, text_content};
 use crate::graph_helpers::{
-    all_project_slugs, compact_edges, qualify_definitions, query_symbol_filtered,
-    with_graph, SymbolQueryOptions, DEFAULT_MAX_MATCHES,
+    all_project_slugs, query_symbol_filtered, with_graph, SymbolQueryOptions, DEFAULT_MAX_MATCHES,
 };
 use crate::render;
 
@@ -27,7 +26,7 @@ fn handle_symbol_query(args: &Value, default_include_content: bool) -> Value {
     let explicit_limit = args.get("limit").and_then(|v| v.as_u64()).map(|n| n as usize);
     let limit = explicit_limit.unwrap_or(15);
     // `limit` also caps the matching definitions when given; common names match hundreds.
-    let max_matches = explicit_limit.unwrap_or(DEFAULT_MAX_MATCHES);
+    let max_matches = explicit_limit.map_or(DEFAULT_MAX_MATCHES, |n| n.max(1));
     let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
     let file_filter = args.get("file").and_then(|v| v.as_str());
     let kind_filter = args.get("kind").and_then(|v| v.as_str());
@@ -63,53 +62,23 @@ fn handle_symbol_query(args: &Value, default_include_content: bool) -> Value {
         });
     }
 
-    let slugs = all_project_slugs();
-    let mut results: Vec<Value> = Vec::new();
-    for slug in &slugs {
+    let mut answers: Vec<String> = Vec::new();
+    for slug in &all_project_slugs() {
         let db_path = graphmind_config::paths::graph_db_path(slug);
         if !db_path.exists() {
             continue;
         }
-        let conn = match init_database(&db_path.to_string_lossy()) {
-            Ok(c) => c,
-            Err(_) => continue,
-        };
+        let Ok(conn) = init_database(&db_path.to_string_lossy()) else { continue };
         let gq = GraphQueries::new(&conn);
-        let found = gq.find_symbol_filtered(symbol, file_filter, kind_filter);
-        if !found.is_empty() {
-            let defs = qualify_definitions(&gq, &found[..found.len().min(max_matches)], include_content);
-            let callers = gq.callers_filtered(symbol, file_filter);
-            let callees = gq.callees_filtered(symbol, file_filter);
-            let compact_callers = compact_edges(&gq, &callers);
-            let compact_callees = compact_edges(&gq, &callees);
-            let callers_truncated = compact_callers.len() > limit;
-            let callees_truncated = compact_callees.len() > limit;
-            let mut entry = json!({
-                "project": slug,
-                "total_matches": found.len(),
-                "definitions": defs,
-                "callers": compact_callers.iter().skip(offset).take(limit).collect::<Vec<_>>(),
-                "callees": compact_callees.iter().skip(offset).take(limit).collect::<Vec<_>>(),
-            });
-            let obj = entry.as_object_mut().unwrap();
-            if callers_truncated {
-                obj.insert("callers_truncated".into(), json!(true));
-                obj.insert("total_callers".into(), json!(compact_callers.len()));
-            }
-            if callees_truncated {
-                obj.insert("callees_truncated".into(), json!(true));
-                obj.insert("total_callees".into(), json!(compact_callees.len()));
-            }
-            results.push(entry);
+        if !gq.find_symbol_filtered(symbol, file_filter, kind_filter).is_empty() {
+            let answer = query_symbol_filtered(&gq, slug, symbol, &opts);
+            answers.push(answer["content"][0]["text"].as_str().unwrap_or_default().to_string());
         }
     }
-    if results.is_empty() {
+    if answers.is_empty() {
         return json_text(&json!({ "symbol": symbol, "message": "Symbol not found in any project." }));
     }
-    json_text(&json!({
-        "symbol": symbol,
-        "results": results,
-    }))
+    text_content(&answers.join("\n\n"))
 }
 
 pub(crate) fn handle_deps(args: &Value) -> Value {

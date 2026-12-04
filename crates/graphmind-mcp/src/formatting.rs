@@ -96,12 +96,12 @@ pub(crate) fn one_line(sig: &str, max: usize) -> String {
     format!("{}…", cut.trim_end())
 }
 
-pub(crate) fn compact_symbol_line(s: &Value) -> String {
-    let name = s.get("name").and_then(|v| v.as_str()).unwrap_or("?");
-    let kind = s.get("kind").and_then(|v| v.as_str()).unwrap_or("?");
-    let file = s.get("file").and_then(|v| v.as_str()).unwrap_or("?");
-    let line = s.get("line_start").and_then(|v| v.as_i64()).unwrap_or(0);
-    let sig = one_line(s.get("signature").and_then(|v| v.as_str()).unwrap_or(""), 120);
+/// Signature length shown on one line.
+pub(crate) const SIGNATURE_CHARS: usize = 120;
+
+/// `  name [kind] file:line`, then the signature on its own line when there is one.
+pub(crate) fn symbol_line(name: &str, kind: &str, file: &str, line: i64, signature: Option<&str>) -> String {
+    let sig = one_line(signature.unwrap_or(""), SIGNATURE_CHARS);
     if sig.is_empty() {
         format!("  {name} [{kind}] {file}:{line}")
     } else {
@@ -109,17 +109,16 @@ pub(crate) fn compact_symbol_line(s: &Value) -> String {
     }
 }
 
-pub(crate) fn compact_edge_line(e: &Value) -> String {
-    let name = e.get("name").and_then(|v| v.as_str()).unwrap_or("?");
-    let kind = e.get("kind").and_then(|v| v.as_str()).unwrap_or("?");
-    let file = e.get("file").and_then(|v| v.as_str()).unwrap_or("?");
-    let line = e.get("line_start").and_then(|v| v.as_i64()).unwrap_or(0);
-    let sig = one_line(e.get("signature").and_then(|v| v.as_str()).unwrap_or(""), 120);
-    if sig.is_empty() {
-        format!("  {name} [{kind}] {file}:{line}")
-    } else {
-        format!("  {name} [{kind}] {file}:{line}\n    ({sig})")
-    }
+/// [`symbol_line`] of a symbol or edge as JSON.
+pub(crate) fn compact_symbol_line(s: &Value) -> String {
+    let str_of = |k: &str| s.get(k).and_then(|v| v.as_str());
+    symbol_line(
+        str_of("name").unwrap_or("?"),
+        str_of("kind").unwrap_or("?"),
+        str_of("file").unwrap_or("?"),
+        s.get("line_start").and_then(|v| v.as_i64()).unwrap_or(0),
+        str_of("signature"),
+    )
 }
 
 #[cfg(test)]
@@ -128,6 +127,17 @@ mod tests {
 
     fn text(v: &Value) -> &str {
         v["content"][0]["text"].as_str().unwrap()
+    }
+
+    #[test]
+    fn cap_text_cuts_on_a_line_and_a_char_boundary() {
+        assert_eq!(cap_text("short", 100), "short");
+        let out = cap_text("aaaa\nbbbb\ncccc", 12);
+        assert!(out.starts_with("aaaa\nbbbb\n\n"), "{out}");
+        assert!(!out.contains("cccc") && out.contains("output cut at 12 bytes"), "{out}");
+        // No newline to cut at, and the limit falls inside a 2-byte char.
+        let out = cap_text(&"é".repeat(20), 5);
+        assert!(out.starts_with("éé\n\n"), "{out}");
     }
 
     #[test]

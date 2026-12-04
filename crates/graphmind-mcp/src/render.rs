@@ -8,19 +8,10 @@ use graphmind_memory::cross_links::CrossLink;
 use graphmind_memory::store::MemoryEntry;
 use serde::Serialize;
 
-use crate::formatting::{cap_text, one_line, MAX_TEXT_BYTES};
+use crate::formatting::{cap_text, one_line, symbol_line, MAX_TEXT_BYTES};
 
 /// Source lines shown per symbol when `include_content` is set.
 const MAX_SOURCE_LINES: usize = 40;
-
-fn symbol_line(name: &str, kind: &str, file: &str, line: i64, signature: Option<&str>) -> String {
-    let sig = one_line(signature.unwrap_or(""), 120);
-    if sig.is_empty() {
-        format!("  {name} [{kind}] {file}:{line}")
-    } else {
-        format!("  {name} [{kind}] {file}:{line}\n    ({sig})")
-    }
-}
 
 fn push_source(lines: &mut Vec<String>, content: Option<&str>) {
     let Some(content) = content.filter(|c| !c.is_empty()) else { return };
@@ -90,7 +81,7 @@ pub(crate) fn cross_query(
                 push_source(&mut lines, s.content.as_deref());
             }
         }
-        lines.extend(more_note(symbols.len().saturating_sub(limit), "matches (narrow with gm_fn project= and file=)"));
+        lines.extend(more_note(symbols.len().saturating_sub(limit), "matches"));
         lines.push(String::new());
     }
     cap_text(lines.join("\n").trim_end(), MAX_TEXT_BYTES)
@@ -143,7 +134,7 @@ pub(crate) fn context(
     cap_text(&lines.join("\n"), CONTEXT_MAX_BYTES)
 }
 
-fn is_test_or_doc(path: &str) -> bool {
+pub(crate) fn is_test_or_doc(path: &str) -> bool {
     let lower = path.to_lowercase();
     let name = lower.rsplit('/').next().unwrap_or(&lower);
     let doc_ext = [".md", ".mdx", ".txt", ".rst", ".adoc"].iter().any(|e| name.ends_with(e));
@@ -156,12 +147,14 @@ fn is_test_or_doc(path: &str) -> bool {
 }
 
 fn find(parent: &mut BTreeMap<String, String>, x: &str) -> String {
-    let p = parent.get(x).cloned().unwrap_or_else(|| x.to_string());
-    if p == x {
-        return p;
+    let mut root = x.to_string();
+    while let Some(p) = parent.get(&root).filter(|p| **p != root) {
+        root = p.clone();
     }
-    let root = find(parent, &p);
-    parent.insert(x.to_string(), root.clone());
+    let mut node = x.to_string();
+    while node != root {
+        node = parent.insert(node, root.clone()).unwrap_or_else(|| root.clone());
+    }
     root
 }
 

@@ -3,7 +3,7 @@ use graphmind_db::queries::GraphQueries;
 use graphmind_db::schema::init_database;
 use serde_json::{json, Value};
 
-use crate::formatting::{cap_text, err_text, json_text, text_content, compact_symbol_line, compact_edge_line, MAX_TEXT_BYTES};
+use crate::formatting::{cap_text, err_text, json_text, text_content, compact_symbol_line, MAX_TEXT_BYTES};
 
 pub(crate) fn with_graph<F>(args: &Value, f: F) -> Value
 where
@@ -194,7 +194,9 @@ pub(crate) fn query_symbol_filtered(gq: &GraphQueries, slug: &str, symbol: &str,
     let offset = opts.offset;
     let include_content = opts.include_content;
     let format = opts.format;
-    let symbols = gq.find_symbol_filtered(symbol, file, kind);
+    let mut symbols = gq.find_symbol_filtered(symbol, file, kind);
+    // Written code first, then by path: which matches are shown must not depend on row order.
+    symbols.sort_by(|a, b| (crate::render::is_test_or_doc(&a.file), &a.file, a.line_start).cmp(&(crate::render::is_test_or_doc(&b.file), &b.file, b.line_start)));
     let total_matches = symbols.len();
     let definitions = qualify_definitions(gq, &symbols[..total_matches.min(opts.max_matches)], include_content);
     let hidden_matches = total_matches - definitions.len();
@@ -237,27 +239,28 @@ pub(crate) fn query_symbol_filtered(gq: &GraphQueries, slug: &str, symbol: &str,
         if !callers.is_empty() {
             let trunc = if callers_truncated { format!(" (showing {}/{}", limit, call_callers_all.len()) + ")" } else { String::new() };
             lines.push(format!("\nCallers{}:", trunc));
-            for c in &callers { lines.push(compact_edge_line(c)); }
+            for c in &callers { lines.push(compact_symbol_line(c)); }
         }
         if !imported_by.is_empty() {
             let trunc = if import_callers_all.len() > limit { format!(" (showing {}/{})", limit, import_callers_all.len()) } else { String::new() };
             lines.push(format!("\nImported by{}:", trunc));
-            for c in &imported_by { lines.push(compact_edge_line(c)); }
+            for c in &imported_by { lines.push(compact_symbol_line(c)); }
         }
         if !callees.is_empty() {
             let trunc = if callees_truncated { format!(" (showing {}/{}", limit, call_callees_all.len()) + ")" } else { String::new() };
             lines.push(format!("\nCallees{}:", trunc));
-            for c in &callees { lines.push(compact_edge_line(c)); }
+            for c in &callees { lines.push(compact_symbol_line(c)); }
         }
         if !imports.is_empty() {
             let trunc = if import_callees_all.len() > limit { format!(" (showing {}/{})", limit, import_callees_all.len()) } else { String::new() };
             lines.push(format!("\nImports{}:", trunc));
-            for c in &imports { lines.push(compact_edge_line(c)); }
+            for c in &imports { lines.push(compact_symbol_line(c)); }
         }
+        let mut text = cap_text(&lines.join("\n"), MAX_TEXT_BYTES);
         if hidden_matches > 0 {
-            lines.push(format!("\n… {hidden_matches} more matching symbols not shown (narrow with file= or kind=, or raise limit)."));
+            text.push_str(&format!("\n\n… {hidden_matches} more matching symbols not shown (narrow with file= or kind=, or raise limit)."));
         }
-        return text_content(&cap_text(&lines.join("\n"), MAX_TEXT_BYTES));
+        return text_content(&text);
     }
 
     let mut result = json!({

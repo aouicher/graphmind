@@ -182,3 +182,14 @@ fn gm_cycles_groups_cycles_and_skips_tests() {
         assert!(out.contains("tests/p.test.ts"), "{out}");
     });
 }
+
+#[test]
+fn limit_zero_still_shows_the_definition_and_the_star_path_is_capped() {
+    with_big_project(|| {
+        let out = text(&dispatch_tool("gm_fn", &json!({ "symbol": "target", "project": "big", "limit": 0 })));
+        assert!(out.contains("target [Function] src/target.ts"), "{out}");
+        let out = text(&dispatch_tool("gm_fn", &json!({ "symbol": "create", "project": "*" })));
+        assert_eq!(out.matches("create [Function]").count(), 5, "{out}");
+        assert!(out.contains("25 more matching symbols"), "{out}");
+    });
+}
