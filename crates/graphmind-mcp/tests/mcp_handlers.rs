@@ -447,8 +447,7 @@ fn gm_fn_impact_file_filter_narrows_ambiguous_symbol() {
         json!({ "symbol": "fetch_balance", "project": ctx.slug }),
     );
     assert!(!ctx.is_error(&unfiltered), "unexpected error: {}", ctx.text(&unfiltered));
-    let unfiltered_json: Value = serde_json::from_str(&ctx.text(&unfiltered)).unwrap();
-    let unfiltered_count = unfiltered_json["caller_count"].as_i64().unwrap();
+    let unfiltered_count = caller_count(&ctx.text(&unfiltered));
 
     let filtered = ctx.dispatch(
         "gm_fn_impact",
@@ -459,20 +458,25 @@ fn gm_fn_impact_file_filter_narrows_ambiguous_symbol() {
         }),
     );
     assert!(!ctx.is_error(&filtered), "unexpected error: {}", ctx.text(&filtered));
-    let filtered_json: Value = serde_json::from_str(&ctx.text(&filtered)).unwrap();
-    let filtered_count = filtered_json["caller_count"].as_i64().unwrap();
+    let filtered_count = caller_count(&ctx.text(&filtered));
 
     assert!(
         filtered_count < unfiltered_count,
         "expected file filter to narrow results: filtered={filtered_count} unfiltered={unfiltered_count}"
     );
-    for caller in filtered_json["callers"].as_array().unwrap() {
-        assert_eq!(
-            caller["file"].as_str().unwrap(),
-            "src/services/wallet.rs",
-            "file filter leaked a caller from another file: {caller}"
+    // Caller lines look like `  name [kind] file:line`; the file filter must not leak others.
+    for line in ctx.text(&filtered).lines().filter(|l| l.starts_with("  ") && l.contains(" [")) {
+        assert!(
+            line.contains(" src/services/wallet.rs:"),
+            "file filter leaked a caller from another file: {line}"
         );
     }
+}
+
+/// The caller count of a `gm_fn_impact` header: `>> fn_impact <symbol>: N callers in M files`.
+fn caller_count(text: &str) -> i64 {
+    let header = text.lines().next().unwrap_or_default();
+    header.split(": ").nth(1).and_then(|s| s.split(' ').next()).and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("no count in {header}"))
 }
 
 #[test]

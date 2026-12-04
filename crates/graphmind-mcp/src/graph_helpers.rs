@@ -3,7 +3,8 @@ use graphmind_db::queries::GraphQueries;
 use graphmind_db::schema::init_database;
 use serde_json::{json, Value};
 
-use crate::formatting::{err_text, json_text, text_content, compact_symbol_line, compact_edge_line};
+use crate::formatting::{cap_text, compact_symbol_line, err_text, json_text, push_source, text_content, LIMIT_EDGES, LIMIT_MATCHES, MAX_TEXT_BYTES};
+use crate::path_kind::is_test_or_doc;
 
 pub(crate) fn with_graph<F>(args: &Value, f: F) -> Value
 where
@@ -249,106 +250,139 @@ pub(crate) struct SymbolQueryOptions<'a> {
     pub offset: usize,
     pub include_content: bool,
     pub format: &'a str,
+    /// How many matching definitions to show; the rest are only counted.
+    pub max_matches: usize,
 }
+
 
 impl<'a> Default for SymbolQueryOptions<'a> {
     fn default() -> Self {
         Self {
             file: None,
             kind: None,
-            limit: 15,
+            limit: LIMIT_EDGES,
             offset: 0,
             include_content: false,
             format: "compact",
+            max_matches: LIMIT_MATCHES,
         }
     }
 }
 
-pub(crate) fn query_symbol_filtered(gq: &GraphQueries, slug: &str, symbol: &str, opts: &SymbolQueryOptions<'_>) -> Value {
-    let file = opts.file;
-    let kind = opts.kind;
-    let limit = opts.limit;
-    let offset = opts.offset;
-    let include_content = opts.include_content;
-    let format = opts.format;
-    let symbols = gq.find_symbol_filtered(symbol, file, kind);
-    let definitions = qualify_definitions(gq, &symbols, include_content);
-    let all_callers = gq.callers_filtered(symbol, file);
-    let all_callees = gq.callees_filtered(symbol, file);
-    let compact_callers = compact_edges(gq, &all_callers);
-    let compact_callees = compact_edges(gq, &all_callees);
+/// What a symbol query found: the shown definitions and the edges of the name.
+struct SymbolAnswer {
+    definitions: Vec<Value>,
+    total_matches: usize,
+    call_callers: Vec<Value>,
+    import_callers: Vec<Value>,
+    call_callees: Vec<Value>,
+    import_callees: Vec<Value>,
+}
 
-    let is_import = |v: &&Value| v.get("edge_kind").and_then(|k| k.as_str()) == Some("imports");
-    let (import_callers_all, call_callers_all): (Vec<_>, Vec<_>) = compact_callers.iter().partition(is_import);
-    let (import_callees_all, call_callees_all): (Vec<_>, Vec<_>) = compact_callees.iter().partition(is_import);
-
-    let callers_truncated = call_callers_all.len() > limit;
-    let callees_truncated = call_callees_all.len() > limit;
-    let callers: Vec<_> = call_callers_all.iter().skip(offset).take(limit).collect();
-    let callees: Vec<_> = call_callees_all.iter().skip(offset).take(limit).collect();
-    let imported_by: Vec<_> = import_callers_all.iter().take(limit).collect();
-    let imports: Vec<_> = import_callees_all.iter().take(limit).collect();
-
-    if format == "compact" {
-        let mut lines = Vec::new();
-        lines.push(format!("# {symbol} [{slug}]"));
-        for d in &definitions {
-            lines.push(compact_symbol_line(d));
-            if include_content {
-                if let Some(content) = d.get("content").and_then(|v| v.as_str()) {
-                    if !content.is_empty() {
-                        let content_lines: Vec<&str> = content.lines().collect();
-                        if content_lines.len() <= 100 {
-                            lines.push(format!("\n```\n{content}\n```"));
-                        } else {
-                            let head: String = content_lines[..60].join("\n");
-                            let tail: String = content_lines[content_lines.len()-20..].join("\n");
-                            lines.push(format!("\n```\n{head}\n// ... ({} lines total)\n{tail}\n```", content_lines.len()));
-                        }
-                    }
-                }
-            }
-        }
-        if !callers.is_empty() {
-            let trunc = if callers_truncated { format!(" (showing {}/{}", limit, call_callers_all.len()) + ")" } else { String::new() };
-            lines.push(format!("\nCallers{}:", trunc));
-            for c in &callers { lines.push(compact_edge_line(c)); }
-        }
-        if !imported_by.is_empty() {
-            let trunc = if import_callers_all.len() > limit { format!(" (showing {}/{})", limit, import_callers_all.len()) } else { String::new() };
-            lines.push(format!("\nImported by{}:", trunc));
-            for c in &imported_by { lines.push(compact_edge_line(c)); }
-        }
-        if !callees.is_empty() {
-            let trunc = if callees_truncated { format!(" (showing {}/{}", limit, call_callees_all.len()) + ")" } else { String::new() };
-            lines.push(format!("\nCallees{}:", trunc));
-            for c in &callees { lines.push(compact_edge_line(c)); }
-        }
-        if !imports.is_empty() {
-            let trunc = if import_callees_all.len() > limit { format!(" (showing {}/{})", limit, import_callees_all.len()) } else { String::new() };
-            lines.push(format!("\nImports{}:", trunc));
-            for c in &imports { lines.push(compact_edge_line(c)); }
-        }
-        return text_content(&lines.join("\n"));
+fn collect_answer(gq: &GraphQueries, symbol: &str, opts: &SymbolQueryOptions<'_>) -> Option<SymbolAnswer> {
+    let mut symbols = gq.find_symbol_filtered(symbol, opts.file, opts.kind);
+    if symbols.is_empty() {
+        return None;
     }
+    // Written code first, then by path: which matches are shown must not depend on row order.
+    symbols.sort_by_cached_key(|s| (is_test_or_doc(&s.file), s.file.clone(), s.line_start));
+    let total_matches = symbols.len();
+    let shown = &symbols[..total_matches.min(opts.max_matches)];
+    let is_import = |v: &Value| v.get("edge_kind").and_then(|k| k.as_str()) == Some("imports");
+    let (import_callers, call_callers) =
+        compact_edges(gq, &gq.callers_filtered(symbol, opts.file)).into_iter().partition(is_import);
+    let (import_callees, call_callees) =
+        compact_edges(gq, &gq.callees_filtered(symbol, opts.file)).into_iter().partition(is_import);
+    Some(SymbolAnswer {
+        definitions: qualify_definitions(gq, shown, opts.include_content),
+        total_matches,
+        call_callers,
+        import_callers,
+        call_callees,
+        import_callees,
+    })
+}
 
+fn not_found(slug: &str, symbol: &str) -> Value {
+    json_text(&json!({
+        "symbol": symbol,
+        "message": format!("Symbol not found in {slug}. project=\"*\" searches every registered project."),
+    }))
+}
+
+/// The compact text answer for `symbol`, or `None` when the project has no such symbol.
+/// Capped at [`MAX_TEXT_BYTES`]; the more-matches footer is added after the cap so it survives.
+pub(crate) fn symbol_query_text(gq: &GraphQueries, slug: &str, symbol: &str, opts: &SymbolQueryOptions<'_>) -> Option<String> {
+    collect_answer(gq, symbol, opts).map(|a| answer_text(slug, symbol, opts, &a))
+}
+
+fn answer_text(slug: &str, symbol: &str, opts: &SymbolQueryOptions<'_>, a: &SymbolAnswer) -> String {
+    let (limit, offset) = (opts.limit, opts.offset);
+    let hidden_matches = a.total_matches - a.definitions.len();
+    let footer = if hidden_matches > 0 {
+        format!("\n\n… {hidden_matches} more matching symbols not shown (narrow with file= or kind=). Callers and callees cover all {} definitions of the name.", a.total_matches)
+    } else {
+        String::new()
+    };
+    let mut lines = vec![format!("# {symbol} [{slug}]")];
+    for d in &a.definitions {
+        lines.push(compact_symbol_line(d));
+        if opts.include_content {
+            push_source(&mut lines, d.get("content").and_then(|v| v.as_str()));
+        }
+    }
+    let sections = [
+        ("Callers", &a.call_callers, offset),
+        ("Imported by", &a.import_callers, 0),
+        ("Callees", &a.call_callees, offset),
+        ("Imports", &a.import_callees, 0),
+    ];
+    for (title, all, skip) in sections {
+        let shown: Vec<_> = all.iter().skip(skip).take(limit).collect();
+        if shown.is_empty() {
+            continue;
+        }
+        let trunc = if all.len() > limit { format!(" (showing {limit}/{})", all.len()) } else { String::new() };
+        lines.push(format!("\n{title}{trunc}:"));
+        lines.extend(shown.into_iter().map(compact_symbol_line));
+    }
+    cap_text(&lines.join("\n"), MAX_TEXT_BYTES - footer.len()) + &footer
+}
+
+fn answer_json(slug: &str, symbol: &str, opts: &SymbolQueryOptions<'_>, a: &SymbolAnswer) -> Value {
+    let (limit, offset) = (opts.limit, opts.offset);
+    let page = |all: &[Value], skip: usize| all.iter().skip(skip).take(limit).cloned().collect::<Vec<_>>();
     let mut result = json!({
         "project": slug,
         "symbol": symbol,
-        "definitions": definitions,
-        "callers": callers,
-        "callees": callees,
-        "imported_by": imported_by,
-        "imports": imports,
+        "definitions": a.definitions,
+        "callers": page(&a.call_callers, offset),
+        "callees": page(&a.call_callees, offset),
+        "imported_by": page(&a.import_callers, 0),
+        "imports": page(&a.import_callees, 0),
     });
     let obj = result.as_object_mut().unwrap();
-    if callers_truncated {
+    if a.total_matches > a.definitions.len() {
+        obj.insert("matches_truncated".into(), json!(true));
+        obj.insert("total_matches".into(), json!(a.total_matches));
+    }
+    if a.call_callers.len() > limit {
         obj.insert("callers_truncated".into(), json!(true));
-        obj.insert("total_callers".into(), json!(call_callers_all.len()));
+        obj.insert("total_callers".into(), json!(a.call_callers.len()));
     }
-    if callees_truncated {
+    if a.call_callees.len() > limit {
         obj.insert("callees_truncated".into(), json!(true));
-        obj.insert("total_callees".into(), json!(call_callees_all.len()));
+        obj.insert("total_callees".into(), json!(a.call_callees.len()));
     }
-    json_text(&result)
+    result
+}
+
+pub(crate) fn query_symbol_filtered(gq: &GraphQueries, slug: &str, symbol: &str, opts: &SymbolQueryOptions<'_>) -> Value {
+    let Some(answer) = collect_answer(gq, symbol, opts) else {
+        return not_found(slug, symbol);
+    };
+    if opts.format == "compact" {
+        return text_content(&answer_text(slug, symbol, opts, &answer));
+    }
+    json_text(&answer_json(slug, symbol, opts, &answer))
 }

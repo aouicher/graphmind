@@ -71,8 +71,8 @@ fn text(v: &Value) -> String {
 
 fn project_of(v: &Value) -> Option<String> {
     let t = text(v);
-    let rest = t.split("\"project\": \"").nth(1)?;
-    Some(rest.split('"').next()?.to_string())
+    let rest = t.strip_prefix(">> context [")?;
+    Some(rest.split(']').next()?.to_string())
 }
 
 fn roots(dirs: &[&Path]) {
@@ -208,12 +208,12 @@ fn the_server_asks_a_roots_client_for_its_roots() {
                 tx.write_all(line(call).as_bytes()).await.unwrap();
                 let resp: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
                 body = resp["result"]["content"][0]["text"].as_str().unwrap_or("").to_string();
-                if body.contains("\"project\": \"beta\"") {
+                if body.starts_with(">> context [beta]") {
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             }
-            assert!(body.contains("\"project\": \"beta\""), "{body}");
+            assert!(body.starts_with(">> context [beta]"), "{body}");
             server.abort();
         });
     });
