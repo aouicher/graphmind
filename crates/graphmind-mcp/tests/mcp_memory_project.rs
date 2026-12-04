@@ -146,16 +146,21 @@ fn other_memory_tools_refuse_a_project_that_is_not_registered() {
     assert_eq!(home.files(), before);
 }
 
-#[test]
-fn memory_add_anchors_project_facts_and_reports_it_after_the_saved_line() {
-    let home = setup();
-    std::fs::create_dir_all(home.project.join("src")).unwrap();
-    std::fs::write(home.project.join("src/store.rs"), "pub const LIMIT: usize = 5;\n\npub fn handle_query(n: usize) -> usize {\n    n.min(LIMIT)\n}\n").unwrap();
+/// Builds the registered project's graph from its files as they are now.
+fn build_graph(home: &Home) {
     let db = graphmind_config::paths::graph_db_path(SLUG);
     std::fs::create_dir_all(db.parent().unwrap()).unwrap();
     let cache = home.dir.path().join("cache");
     let mut builder = graphmind_db::builder::GraphBuilder::new(db.to_str().unwrap(), cache.to_str().unwrap());
     builder.build(home.project.to_str().unwrap(), &graphmind_db::builder::BuildOptions { full: true, ..Default::default() });
+}
+
+#[test]
+fn memory_add_anchors_project_facts_and_reports_it_after_the_saved_line() {
+    let home = setup();
+    std::fs::create_dir_all(home.project.join("src")).unwrap();
+    std::fs::write(home.project.join("src/store.rs"), "pub const LIMIT: usize = 5;\n\npub fn handle_query(n: usize) -> usize {\n    n.min(LIMIT)\n}\n").unwrap();
+    build_graph(&home);
 
     let resp = dispatch_tool(
         "gm_memory_add",
@@ -180,4 +185,41 @@ fn memory_add_anchors_project_facts_and_reports_it_after_the_saved_line() {
     assert_eq!(text(&resp).lines().count(), 1, "{}", text(&resp));
     let global = std::fs::read_to_string(home.memory_dir().join("global.jsonl")).unwrap();
     assert!(!global.contains("anchors"), "{global}");
+}
+
+#[test]
+fn recalled_facts_show_a_warning_when_their_code_changed_until_confirmed() {
+    let home = setup();
+    std::fs::create_dir_all(home.project.join("src")).unwrap();
+    let source = "pub fn handle_query(n: usize) -> usize {\n    n + 1\n}\n";
+    std::fs::write(home.project.join("src/store.rs"), source).unwrap();
+    build_graph(&home);
+    dispatch_tool("gm_memory_add", &json!({ "content": "`handle_query` adds one", "project": SLUG }));
+    let search = || text(&dispatch_tool("gm_memory_search", &json!({ "query": "handle_query", "project": SLUG })));
+    let list = || text(&dispatch_tool("gm_memory_list", &json!({ "project": SLUG })));
+
+    let before = search();
+    assert!(before.contains("`handle_query` adds one (id: ") && !before.contains('⚠'), "{before}");
+
+    std::fs::write(home.project.join("src/store.rs"), source.replace("n + 1", "n + 2")).unwrap();
+    assert!(!search().contains('⚠'), "the graph is behind the file: no verdict yet");
+    build_graph(&home);
+    assert!(search().contains("adds one ⚠ changed: handle_query (id: "), "{}", search());
+    assert!(list().contains("adds one ⚠ changed: handle_query (id: "), "{}", list());
+
+    let id = search().split("(id: ").nth(1).unwrap()[..8].to_string();
+    let confirmed = dispatch_tool("gm_memory_update", &json!({ "id": id, "confirm": true, "project": SLUG }));
+    assert!(text(&confirmed).contains("\nConfirmed: handle_query"), "{}", text(&confirmed));
+    assert!(!search().contains('⚠') && !list().contains('⚠'));
+
+    // New text anchors the fact again; an unanchored fact has nothing to confirm.
+    let again = dispatch_tool("gm_memory_update", &json!({ "id": id, "content": "`handle_query` adds two", "project": SLUG }));
+    assert!(text(&again).contains("\nAnchored: handle_query (src/store.rs)"), "{}", text(&again));
+    let both = dispatch_tool("gm_memory_update", &json!({ "id": id, "content": "x", "confirm": true, "project": SLUG }));
+    assert!(text(&both).contains("cannot be combined"), "{}", text(&both));
+    dispatch_tool("gm_memory_add", &json!({ "content": "plain prose fact", "project": SLUG }));
+    let plain = text(&dispatch_tool("gm_memory_search", &json!({ "query": "plain prose", "project": SLUG })));
+    let plain_id = plain.split("(id: ").nth(1).unwrap()[..8].to_string();
+    let nothing = dispatch_tool("gm_memory_update", &json!({ "id": plain_id, "confirm": true, "project": SLUG }));
+    assert!(text(&nothing).contains("no anchors"), "{}", text(&nothing));
 }

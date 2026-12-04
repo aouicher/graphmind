@@ -48,11 +48,17 @@ pub struct MemoryUpdate {
     pub tags: Option<Vec<String>>,
     pub entry_type: Option<MemoryType>,
     pub priority: Option<bool>,
+    /// Replace the anchors (a re-anchor or a confirmation, computed by the caller).
+    pub anchors: Option<Vec<crate::anchors::Anchor>>,
 }
 
 impl MemoryUpdate {
     pub fn is_empty(&self) -> bool {
-        self.content.is_none() && self.tags.is_none() && self.entry_type.is_none() && self.priority.is_none()
+        self.content.is_none()
+            && self.tags.is_none()
+            && self.entry_type.is_none()
+            && self.priority.is_none()
+            && self.anchors.is_none()
     }
 
     /// Apply the changes to `entry`. It keeps its id, `created`, session and source; `updated` is
@@ -66,6 +72,9 @@ impl MemoryUpdate {
         }
         if let Some(tags) = self.tags {
             entry.tags = tags;
+        }
+        if let Some(anchors) = self.anchors {
+            entry.anchors = anchors;
         }
         if let Some(new_type) = self.entry_type {
             let new_ttl = default_ttl_for_type(&new_type);
@@ -199,6 +208,12 @@ impl MemoryEntry {
     }
 
     /// Pinned or auto-promoted: injected into every session.
+    /// Whether this is a fact of the project whose memory key is `key` (not a global one): the
+    /// only facts whose anchors say something about that project's checkout.
+    pub fn belongs_to(&self, key: &str) -> bool {
+        !self.global && self.project.as_deref() == Some(key)
+    }
+
     pub fn is_priority(&self) -> bool {
         self.priority
     }

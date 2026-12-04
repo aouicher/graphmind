@@ -1,6 +1,8 @@
 pub mod store;
 pub mod anchors;
 pub mod anchoring;
+pub mod recall;
+pub mod reanchor;
 mod identifiers;
 mod terms;
 pub mod search;

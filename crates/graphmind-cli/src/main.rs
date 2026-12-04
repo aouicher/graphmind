@@ -395,6 +395,11 @@ enum MemoryAction {
         #[arg(long, alias = "in")]
         slug: Option<String>,
     },
+    /// List the facts whose anchored code changed, disappeared, or waits for a graph rebuild
+    Check {
+        #[arg(long, alias = "in")]
+        slug: Option<String>,
+    },
     /// Delete a memory entry
     Delete {
         id: String,
@@ -782,6 +787,9 @@ fn main() {
             }
             MemoryAction::Update { id, changes, slug } => {
                 commands::memory::update(&id, slug.as_deref(), changes);
+            }
+            MemoryAction::Check { slug } => {
+                commands::memory::check(slug.as_deref());
             }
             MemoryAction::Delete { id, slug } => {
                 commands::memory::delete(&id, slug.as_deref());

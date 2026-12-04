@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 
 pub use graphmind_db::fingerprint::{fingerprint, Definition};
 
+/// Most accepted fingerprints an anchor keeps: a confirmation past that drops the oldest, so a
+/// checkout still on that version sees "re-check" again (an alert too many, never one missed).
+pub const MAX_HASHES: usize = 8;
+
 /// A code location a fact depends on: a symbol, or the lines of a file that name it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Anchor {
@@ -14,7 +18,7 @@ pub struct Anchor {
     /// that contain it as a whole word.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub line: bool,
-    /// Accepted fingerprints (rule v1), oldest first. At most 8.
+    /// Accepted fingerprints (rule v1), oldest first. At most [`MAX_HASHES`].
     pub hashes: Vec<String>,
 }
 
@@ -32,6 +36,20 @@ pub enum AnchorStatus {
     Gone,
     /// Pending for too long: the graph needs a rebuild.
     Stale,
+}
+
+impl AnchorStatus {
+    /// How the status reads in `memory check`.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Pending => "pending",
+            Self::Moved => "moved",
+            Self::Changed => "changed",
+            Self::Gone => "gone",
+            Self::Stale => "graph needs rebuild",
+        }
+    }
 }
 
 /// Status of a symbol anchor (line anchors are judged on the file's lines, not here).

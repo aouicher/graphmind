@@ -1,5 +1,7 @@
 use graphmind_embeddings::search::reindex_memory;
 use graphmind_memory::anchoring::{anchor_fact, Checkout};
+use graphmind_memory::reanchor::{apply_edit, Edit};
+use graphmind_memory::recall;
 use graphmind_memory::anchors::Anchor;
 use graphmind_memory::search::search as memory_search;
 use graphmind_memory::store::{AddOptions, MemorySource, MemoryStore, MemoryType, default_ttl_for_type};
@@ -96,11 +98,13 @@ pub(crate) fn handle_memory_search(args: &Value) -> Value {
         ranked.into_iter().map(|(e, _)| e).collect()
     };
 
+    let suffixes = recall::suffixes(results.iter().copied(), || project_checkout(args));
     let mut lines = vec![format!(">> {} memory results for \"{}\":\n", results.len(), query)];
     for r in &results {
         let preview: String = r.content.lines().next().unwrap_or("").chars().take(100).collect();
         let r_type = r.entry_type.to_string();
-        lines.push(format!("  [{r_type}] {preview}"));
+        let suffix = suffixes.get(&r.id).map_or("", String::as_str);
+        lines.push(format!("  [{r_type}] {preview}{suffix} (id: {})", r.id.get(..8).unwrap_or(&r.id)));
     }
     // A deliberate search: count the recalls, so high-signal entries get auto-promoted
     let ids: Vec<&str> = results.iter().map(|r| r.id.as_str()).collect();
@@ -126,9 +130,24 @@ pub(crate) fn handle_memory_update(args: &Value) -> Value {
             Err(e) => return err_text(&e),
         },
         priority: args.get("priority").and_then(|v| v.as_bool()),
+        anchors: None,
     };
     let content_changed = changes.content.is_some();
+    let confirm = args.get("confirm").and_then(Value::as_bool).unwrap_or(false);
     let store = MemoryStore::new(&graphmind_config::paths::memory_dir());
+    let mut changes = changes;
+    let content = changes.content.clone();
+    let edit = match Edit::from_request(content.as_deref(), confirm) {
+        Ok(edit) => edit,
+        Err(why) => return err_text(&why),
+    };
+    let pair = edit.as_ref().and_then(|_| project_checkout(args));
+    let keyed = pair.as_ref().map(|(c, key)| (c, key.as_str()));
+    let hint = |name: &str| format!("anchors=[\"{name}@<file>\"]");
+    let report = match apply_edit(&store, id, project.as_deref(), edit, keyed, &mut changes, hint) {
+        Ok(report) => report,
+        Err(why) => return err_text(&why),
+    };
     match store.update(id, project.as_deref(), changes) {
         Ok(entry) => {
             // Keep the semantic index in step with the new text (best-effort).
@@ -137,10 +156,19 @@ pub(crate) fn handle_memory_update(args: &Value) -> Value {
                     reindex_memory(&graphmind_config::paths::memory_embedding_db_path(), engine.as_ref(), &entry.id, &entry.content);
                 }
             }
-            text_content(&format!("Memory updated: {}", entry.id))
+            text_content(&std::iter::once(format!("Memory updated: {}", entry.id)).chain(report).collect::<Vec<_>>().join("\n"))
         }
         Err(e) => err_text(&format!("{e}: {id}")),
     }
+}
+
+/// The checkout the facts this call recalls or edits are judged against, with the memory key of its
+/// project: what the graph tools would answer from (`project=`, else the default project). `None`
+/// when no project resolves.
+fn project_checkout(args: &Value) -> Option<(Checkout, String)> {
+    let proj = resolve_project(args.get("project").and_then(Value::as_str)).ok()?;
+    let checkout = Checkout::open(Path::new(&proj.path), &graphmind_config::paths::graph_db_path(&proj.slug));
+    Some((checkout, graphmind_config::Registry::memory_key(&proj.slug)))
 }
 
 /// The checkout the facts this call saves are anchored against: the project the graph tools would
@@ -325,11 +353,13 @@ pub(crate) fn handle_memory_list(args: &Value) -> Value {
     let store = MemoryStore::new(&graphmind_config::paths::memory_dir());
     let entries = store.list(project_slug);
     let truncated: Vec<_> = entries.into_iter().take(limit).collect();
+    let suffixes = recall::suffixes(&truncated, || project_checkout(args));
     let mut lines = vec![format!(">> {} memory entries:\n", truncated.len())];
     for e in &truncated {
         let preview: String = e.content.lines().next().unwrap_or("").chars().take(80).collect();
         let e_type = e.entry_type.to_string();
-        lines.push(format!("  [{e_type}] {preview} (id: {})", e.id));
+        let suffix = suffixes.get(&e.id).map_or("", String::as_str);
+        lines.push(format!("  [{e_type}] {preview}{suffix} (id: {})", e.id));
     }
     text_content(&lines.join("\n"))
 }

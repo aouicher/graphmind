@@ -129,6 +129,7 @@ pub fn tool_defs() -> Vec<Tool> {
                 "tags": { "type": "array", "items": { "type": "string" }, "description": "Replace the tags; [] removes them all (optional)" },
                 "type": { "type": "string", "description": "New type: decision, pattern, convention, bug, context, session (optional)" },
                 "priority": { "type": "boolean", "description": "Set or clear always-inject (optional)" },
+                "confirm": { "type": "boolean", "description": "For a fact marked ⚠: say it is still true, so the code it names as it is now is accepted (optional). New content anchors the fact again on the current code instead." },
                 "project": { "type": "string", "description": "Project slug (optional)" }
             },
             "required": ["id"]

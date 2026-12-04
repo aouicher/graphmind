@@ -2,11 +2,15 @@ use graphmind_config::{paths, Registry};
 use super::resolve_project_slug;
 use colored::Colorize;
 use graphmind_memory::anchoring::{anchor_fact, Checkout};
+use graphmind_memory::anchors::AnchorStatus;
+use graphmind_memory::reanchor::{apply_edit, Edit};
 use graphmind_memory::consolidate::{self, Policy, Report};
+use graphmind_memory::recall;
 use graphmind_memory::search::search as memory_search;
 use graphmind_memory::store::{
-    AddOptions, MemoryError, MemorySource, MemoryStore, MemoryType, MemoryUpdate, default_ttl_for_type,
+    AddOptions, MemoryEntry, MemoryError, MemorySource, MemoryStore, MemoryType, MemoryUpdate, default_ttl_for_type,
 };
+use std::collections::HashMap;
 use std::path::Path;
 
 fn get_store() -> MemoryStore {
@@ -34,9 +38,39 @@ fn checkout(slug: Option<&str>) -> Option<Checkout> {
     Some(Checkout::open(Path::new(&p.path), &paths::graph_db_path(&p.slug)))
 }
 
+/// The checkout of `slug` with the memory key of its project.
+fn checkout_with_key(slug: Option<&str>) -> Option<(Checkout, String)> {
+    Some((checkout(slug)?, resolve_memory_project(slug)?))
+}
+
 /// The surface's spelling of an explicit anchor, for the report.
 fn hint(name: &str) -> String {
     format!("--anchor {name}@<file>")
+}
+
+/// The `⚠` suffixes of `entries` (by id): their anchors judged against the checkout of `slug`.
+fn recall_suffixes<'a>(entries: impl IntoIterator<Item = &'a MemoryEntry>, slug: Option<&str>) -> HashMap<String, String> {
+    recall::suffixes(entries, || checkout_with_key(slug))
+}
+
+/// The line of an entry: its text, then its suffix. With `max_chars` the line is no longer than
+/// the text alone would be: text that fits without the suffix is shortened with `…` to make room
+/// for it, and longer text is cut with the usual pointer to the full entry.
+fn line_text(e: &MemoryEntry, suffixes: &HashMap<String, String>, max_chars: Option<usize>) -> String {
+    let suffix = suffixes.get(&e.id).map_or("", String::as_str);
+    let Some(max) = max_chars.filter(|_| !suffix.is_empty()) else {
+        return format!("{}{suffix}", display_content(&e.content, max_chars));
+    };
+    let room = max.saturating_sub(suffix.chars().count());
+    let one_line = e.content.split_whitespace().collect::<Vec<_>>().join(" ");
+    let text = if one_line.chars().count() > max {
+        display_content(&e.content, Some(room))
+    } else if one_line.chars().count() > room {
+        format!("{}…", one_line.chars().take(room.saturating_sub(1)).collect::<String>().trim_end())
+    } else {
+        one_line
+    };
+    format!("{text}{suffix}")
 }
 
 pub fn add(content: &str, slug: Option<&str>, global: bool, tags: &[String], entry_type: &str, priority: bool, anchors: &[String]) {
@@ -166,6 +200,7 @@ pub fn search(query: &str, slug: Option<&str>, limit: usize, max_chars: Option<u
         results.len().to_string().green()
     );
 
+    let suffixes = recall_suffixes(&results, slug);
     for e in &results {
         let tags = if e.tags.is_empty() {
             String::new()
@@ -179,7 +214,7 @@ pub fn search(query: &str, slug: Option<&str>, limit: usize, max_chars: Option<u
             "  {} [{}] {}{}",
             e.id.get(..8).unwrap_or(&e.id).dimmed(),
             e.entry_type.to_string().yellow(),
-            display_content(&e.content, max_chars),
+            line_text(e, &suffixes, max_chars),
             tags
         );
     }
@@ -214,7 +249,8 @@ pub fn list(slug: Option<&str>, limit: usize, priority_only: bool, run_clean: bo
         return;
     }
 
-    let shown = entries.iter().take(limit);
+    let shown: Vec<&MemoryEntry> = entries.iter().take(limit).collect();
+    let suffixes = recall_suffixes(shown.iter().copied(), slug);
     println!(
         "{} {} {}memories (showing up to {}):\n",
         ">>".cyan().bold(),
@@ -230,7 +266,7 @@ pub fn list(slug: Option<&str>, limit: usize, priority_only: bool, run_clean: bo
             prio_marker,
             e.id.get(..8).unwrap_or(&e.id).dimmed(),
             e.entry_type.to_string().yellow(),
-            display_content(&e.content, max_chars)
+            line_text(e, &suffixes, max_chars)
         );
     }
 }
@@ -256,6 +292,10 @@ pub struct UpdateFlags {
     /// Make it a normal entry
     #[arg(long)]
     no_priority: bool,
+    /// Say the code the fact is anchored to changed but the fact is still true: its current
+    /// fingerprints are accepted
+    #[arg(long, conflicts_with = "content")]
+    confirm: bool,
 }
 
 impl UpdateFlags {
@@ -271,26 +311,41 @@ impl UpdateFlags {
                 (_, true) => Some(false),
                 _ => None,
             },
+            anchors: None,
         }
     }
 }
 
-/// `graphmind memory update <id>` — edit an entry in place.
+/// Prints `why` as an error and exits.
+fn fail(why: &str) -> ! {
+    eprintln!("{} {why}", "Error:".red().bold());
+    std::process::exit(1)
+}
+
+/// `graphmind memory update <id>` — edit an entry in place. New text anchors the fact again on the
+/// current code; `--confirm` accepts the current code as still matching the fact.
 pub fn update(id: &str, slug: Option<&str>, flags: UpdateFlags) {
     let store = get_store();
     let project = resolve_memory_project(slug);
-    let changes = flags.into_update();
-    let content_changed = changes.content.is_some();
+    let confirm = flags.confirm;
+    let mut changes = flags.into_update();
+    let content = changes.content.clone();
+    let content_changed = content.is_some();
+    let edit = Edit::from_request(content.as_deref(), confirm).unwrap_or_else(|why| fail(&why));
+    let pair = edit.as_ref().and_then(|_| checkout_with_key(slug));
+    let keyed = pair.as_ref().map(|(c, key)| (c, key.as_str()));
+    let report = apply_edit(&store, id, project.as_deref(), edit, keyed, &mut changes, hint).unwrap_or_else(|why| fail(&why));
     match store.update(id, project.as_deref(), changes) {
         Ok(e) => {
             if content_changed {
                 reindex(&e.id, &e.content);
             }
             println!("{} Memory updated: {}", "OK".green().bold(), e.id.dimmed());
+            report.iter().for_each(|line| println!("  {line}"));
         }
         Err(MemoryError::NothingToChange) => {
             eprintln!(
-                "{} Nothing to change: pass --content, --tags, --clear-tags, --type or --priority/--no-priority",
+                "{} Nothing to change: pass --content, --tags, --clear-tags, --type, --priority/--no-priority or --confirm",
                 "Error:".red().bold()
             );
             std::process::exit(1);
@@ -299,6 +354,39 @@ pub fn update(id: &str, slug: Option<&str>, flags: UpdateFlags) {
             eprintln!("{} {}: {}", "Error:".red().bold(), e, id);
             std::process::exit(1);
         }
+    }
+}
+
+/// `graphmind memory check`: the project's facts whose anchors changed, are gone, or wait for a
+/// rebuild, with each such anchor, for a review.
+pub fn check(slug: Option<&str>) {
+    let Some((checkout, project)) = checkout_with_key(slug) else { fail("No checkout resolved to check against. Pass --slug <project>.") };
+    let stale = recall::stale_after();
+    let anchored: Vec<MemoryEntry> =
+        get_store().list(Some(&project)).into_iter().filter(|e| e.belongs_to(&project) && !e.anchors.is_empty()).collect();
+    let (mut flagged, mut unjudged) = (0, 0);
+    for e in &anchored {
+        let judged = recall::judge_all(e, &checkout, stale);
+        unjudged += judged.iter().filter(|(_, j)| j.status == AnchorStatus::Pending).count();
+        let alerting: Vec<_> = judged.into_iter().filter(|(_, j)| j.alerts()).collect();
+        if alerting.is_empty() {
+            continue;
+        }
+        flagged += 1;
+        let id = e.id.get(..8).unwrap_or(&e.id);
+        println!("{} [{}] {}", id.dimmed(), e.entry_type.to_string().yellow(), display_content(&e.content, Some(100)));
+        for (a, j) in alerting {
+            let at = if a.line { format!("lines of {}", a.file) } else { a.file.clone() };
+            println!("    \u{26a0} {}: {} ({at})", j.status.label(), a.symbol);
+        }
+    }
+    println!(
+        "{flagged} of {} anchored facts to re-check against {} (`graphmind memory update <id> --confirm` if still true, or rewrite)",
+        anchored.len(),
+        checkout.root().display()
+    );
+    if unjudged > 0 {
+        println!("{unjudged} anchor(s) not judged yet: the graph is behind the files or not built (`graphmind build`).");
     }
 }
 
