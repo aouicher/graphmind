@@ -6,8 +6,8 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 ## [Unreleased]
 
 ### Fixed
-- MCP: a call without `project` now answers for the session's own project: `CLAUDE_PROJECT_DIR` first (when it resolves to a registered project or a worktree of one), then the client's roots, then the working directory. Extra directories a client lists in its roots no longer steer the default to another project. `CLAUDE_PROJECT_DIR` is fixed when the server starts, so a session that moves into a worktree of that repo should pass `project=<worktree path>`.
-- MCP: when several roots name different projects and `CLAUDE_PROJECT_DIR` is unset or unresolvable, the call fails with an error listing the candidates instead of taking the first root; pass `project=<absolute path or slug>`.
+- MCP: a call without `project` now answers for the session's own project: `CLAUDE_PROJECT_DIR` first (when it resolves to a registered project or a worktree of one), then the client's roots, then the working directory. With `CLAUDE_PROJECT_DIR` set, extra directories in the client's roots no longer steer the default to another project, and the server no longer waits for `roots/list`. It is fixed when the server starts, so a session that moves into another worktree of that repo keeps answering from the env's project (a line on stderr says so): pass `project=<worktree path>`.
+- MCP: without `CLAUDE_PROJECT_DIR`, roots in several projects (a worktree and its primary, or a project nested in another, count as one) make a call without `project` fail with the roots and projects found instead of taking the first root; this includes the Claude desktop app with two or more folders open. Pass `project=<absolute path or slug>`. The same repo gives the same answer whatever the order of the roots: a worktree root wins over its primary.
 
 ## [0.3.19] - 2026-12-04
 

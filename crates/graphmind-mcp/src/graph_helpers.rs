@@ -49,6 +49,7 @@ pub(crate) fn resolve_project(explicit: Option<&str>) -> Result<ProjectConfig, S
 /// the server's working directory.
 fn default_project() -> Result<ProjectConfig, String> {
     if let Some(slug) = env_project() {
+        warn_if_env_shadows_a_worktree(&slug);
         return registered(&slug);
     }
     if let Some(slug) = root_project()? {
@@ -61,30 +62,68 @@ fn registered(slug: &str) -> Result<ProjectConfig, String> {
     graphmind_config::Registry::get(slug).ok_or_else(no_project_message)
 }
 
-/// The project of `CLAUDE_PROJECT_DIR`. Like every `resolve_path`, it links a worktree of a
-/// registered repo that is not registered yet.
+/// Whether `CLAUDE_PROJECT_DIR` names the project, so the client's roots need not be asked for.
+pub(crate) fn env_decides_project() -> bool {
+    env_project().is_some()
+}
+
+/// The project of `CLAUDE_PROJECT_DIR`. Like every `resolve_path`, it registers (and seeds) a
+/// worktree of a registered repo that is not registered yet.
 fn env_project() -> Option<String> {
     std::env::var("CLAUDE_PROJECT_DIR").ok().and_then(|dir| graphmind_config::resolve_path(&dir))
 }
 
-/// The project of the client's roots, whose list can carry extra directories and has no stable
-/// order: `Ok(None)` when none is in a registered repo, an error when they are in several (a
-/// worktree and its primary are one repo). Nothing is linked until the repo is settled, and then
-/// only the first root that resolves.
-fn root_project() -> Result<Option<String>, String> {
-    let roots = crate::roots::client_roots();
-    // Projects registered before `repo_id` existed would not be recognized as a repo's worktree.
-    graphmind_config::Registry::backfill_repo_ids();
-    let mut repos = std::collections::BTreeMap::new();
-    for dir in &roots {
-        if let Some(project) = graphmind_config::Registry::find_without_linking(std::path::Path::new(dir)) {
-            repos.entry(project.family().to_string()).or_insert(dir.as_str());
+/// `CLAUDE_PROJECT_DIR` is fixed when the server starts: a session that later moves into a worktree
+/// of the same repo keeps answering from the env's project, so say so once per call on stderr.
+fn warn_if_env_shadows_a_worktree(env_slug: &str) {
+    let Some(env) = graphmind_config::Registry::get(env_slug) else { return };
+    for dir in crate::roots::client_roots() {
+        let root = graphmind_config::Registry::find_without_linking(std::path::Path::new(&dir));
+        if root.is_some_and(|p| p.family() == env.family() && p.slug != env.slug) {
+            eprintln!("graphmind: CLAUDE_PROJECT_DIR picks '{env_slug}' although the client's root {dir} is another checkout of it; pass project=<path> to target that one");
+            return;
         }
     }
-    match repos.len() {
+}
+
+/// A client root in a registered project, for [`root_project`].
+struct RootHit {
+    family: String,
+    project_path: std::path::PathBuf,
+    dir: String,
+    /// The root is the registered primary itself, not one of its worktrees.
+    is_primary: bool,
+}
+
+/// The project of the client's roots, whose list can carry extra directories and has no stable
+/// order: `Ok(None)` when none is in a registered repo, an error when they are in several. A
+/// worktree and its primary are one repo, and so is a project nested in another's directory (the
+/// outer one answers). Within one repo the pick does not depend on the order of the roots: a
+/// worktree beats the primary (the root the user is on is the more specific one), then the
+/// smaller path. Nothing is linked until the repo is settled, and then only the picked root.
+fn root_project() -> Result<Option<String>, String> {
+    // Projects registered before `repo_id` existed would not be recognized as a repo's worktree.
+    graphmind_config::Registry::backfill_repo_ids();
+    let hits: Vec<RootHit> = crate::roots::client_roots()
+        .into_iter()
+        .filter_map(|dir| {
+            let path = std::path::Path::new(&dir);
+            let project = graphmind_config::Registry::find_without_linking(path)?;
+            let is_primary = graphmind_config::Registry::find_by_path(&dir).is_some_and(|p| p.primary.is_none());
+            Some(RootHit { family: project.family().to_string(), project_path: project.path.into(), dir, is_primary })
+        })
+        .collect();
+    let mut picks: std::collections::BTreeMap<&str, &RootHit> = std::collections::BTreeMap::new();
+    for hit in hits.iter().filter(|h| !hits.iter().any(|o| o.family != h.family && h.project_path.starts_with(&o.project_path))) {
+        let best = picks.entry(&hit.family).or_insert(hit);
+        if (hit.is_primary, &hit.dir) < (best.is_primary, &best.dir) {
+            *best = hit;
+        }
+    }
+    match picks.len() {
         0 => Ok(None),
-        1 => Ok(roots.iter().find_map(|dir| graphmind_config::resolve_path(dir))),
-        _ => Err(ambiguous_roots_message(&repos)),
+        1 => Ok(picks.values().next().and_then(|hit| graphmind_config::resolve_path(&hit.dir))),
+        _ => Err(ambiguous_roots_message(picks.values().map(|h| (h.dir.as_str(), h.family.as_str())))),
     }
 }
 
@@ -93,10 +132,14 @@ fn cwd_project() -> Option<String> {
     graphmind_config::try_resolve_project_slug(&[None]).ok().flatten()
 }
 
-fn ambiguous_roots_message(repos: &std::collections::BTreeMap<String, &str>) -> String {
-    let named: Vec<String> = repos.iter().map(|(slug, dir)| format!("{dir} ({slug})")).collect();
+fn ambiguous_roots_message<'a>(repos: impl Iterator<Item = (&'a str, &'a str)>) -> String {
+    let named: Vec<String> = repos.map(|(dir, slug)| format!("{dir} ({slug})")).collect();
+    let env = match std::env::var("CLAUDE_PROJECT_DIR") {
+        Ok(dir) if !dir.is_empty() => format!(" CLAUDE_PROJECT_DIR={dir} is not in a registered project."),
+        _ => String::new(),
+    };
     format!(
-        "The client's roots are in several projects: {}. Pass project=<absolute path of the checkout or worktree you are working in, or a slug>.",
+        "The client's roots are in several projects: {}.{env} Pass project=<absolute path of the checkout or worktree you are working in, or a slug>.",
         named.join(", ")
     )
 }

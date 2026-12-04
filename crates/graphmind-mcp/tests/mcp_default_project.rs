@@ -231,12 +231,13 @@ fn repo_with_worktree(dir: &Path) -> PathBuf {
 }
 
 #[test]
-fn a_root_and_its_own_unregistered_worktree_are_one_project_and_nothing_is_linked() {
+fn an_unregistered_worktree_root_wins_over_its_primary_in_both_orders() {
     with_env(|env| {
         let worktree = repo_with_worktree(&env.alpha);
-        roots(&[&env.alpha, &worktree]);
-        assert_eq!(project_of(&context(json!({}))).as_deref(), Some("alpha"));
-        assert!(graphmind_config::Registry::list().iter().all(|p| p.primary.is_none()));
+        let first = default_project(&env.outside, None, &[&worktree, &env.alpha]);
+        let second = default_project(&env.outside, None, &[&env.alpha, &worktree]);
+        assert_eq!(first, second);
+        assert_ne!(first.as_deref(), Some("alpha"), "the worktree answers: {first:?}");
     });
 }
 
@@ -250,4 +251,56 @@ fn a_registered_root_and_an_unregistered_worktree_of_another_project_are_ambiguo
         assert!(text(&resp).contains(beta_worktree.to_str().unwrap()), "{resp}");
         assert!(graphmind_config::Registry::list().iter().all(|p| p.primary.is_none()));
     });
+}
+
+/// Registers `worktree` (a worktree of `alpha`) by resolving it, as a tool call does.
+fn linked_worktree_of_alpha(env: &Env) -> PathBuf {
+    let worktree = repo_with_worktree(&env.alpha);
+    let slug = graphmind_config::resolve_path(worktree.to_str().unwrap()).unwrap();
+    assert_ne!(slug, "alpha");
+    worktree
+}
+
+#[test]
+fn a_worktree_and_its_primary_give_the_same_answer_in_both_root_orders() {
+    with_env(|env| {
+        let worktree = linked_worktree_of_alpha(env);
+        let answers: Vec<_> = [[worktree.as_path(), env.alpha.as_path()], [env.alpha.as_path(), worktree.as_path()]]
+            .iter()
+            .map(|dirs| default_project(&env.outside, None, dirs))
+            .collect();
+        assert_eq!(answers[0], answers[1]);
+        assert_ne!(answers[0].as_deref(), Some("alpha"), "the worktree wins: {answers:?}");
+    });
+}
+
+#[test]
+fn unregistered_worktrees_of_two_projects_are_ambiguous_and_neither_is_linked() {
+    with_env(|env| {
+        let alpha_wt = repo_with_worktree(&env.alpha);
+        let beta_wt = repo_with_worktree(&env.beta);
+        roots(&[&alpha_wt, &beta_wt]);
+        let resp = context(json!({}));
+        assert!(resp["isError"].as_bool().unwrap_or(false), "{resp}");
+        assert!(graphmind_config::Registry::list().iter().all(|p| p.primary.is_none()));
+    });
+}
+
+#[test]
+fn a_project_nested_in_another_registered_project_is_not_a_second_candidate() {
+    with_env(|env| {
+        let nested = env.alpha.join("packages/ui");
+        std::fs::create_dir_all(&nested).unwrap();
+        let mut config: Value = serde_json::from_str(&std::fs::read_to_string(config_path()).unwrap()).unwrap();
+        config["projects"]["ui"] = json!({
+            "slug": "ui", "path": nested.to_str().unwrap(), "last_build": null, "languages": [],
+            "registered": "2024-01-01T00:00:00Z", "auto_watch": false, "exclude": []
+        });
+        std::fs::write(config_path(), config.to_string()).unwrap();
+        assert_eq!(default_project(&env.outside, None, &[&nested, &env.alpha]).as_deref(), Some("alpha"));
+    });
+}
+
+fn config_path() -> PathBuf {
+    Path::new(&std::env::var("HOME").unwrap()).join(".graphmind/config.json")
 }
