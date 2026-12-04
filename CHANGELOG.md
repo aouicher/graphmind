@@ -11,6 +11,10 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 - MCP: `gm_cycles` reports groups of files that depend on each other (calls and imports, loops of any length), each with one concrete cycle, instead of a flat list of 2-file pairs. Test and documentation files are left out; `include_tests=true` brings them back; `limit` caps the groups.
 - MCP: a `limit` of 0 counts as 1 for these tools, so a list is never empty on purpose.
 
+### Fixed
+- MCP: a call without `project` now answers for the session's own project: `CLAUDE_PROJECT_DIR` first (when it resolves to a registered project or a worktree of one), then the client's roots, then the working directory. With `CLAUDE_PROJECT_DIR` set, extra directories in the client's roots no longer steer the default to another project, and the server no longer waits for `roots/list`. It is fixed when the server starts, so a session that moves into another worktree of that repo keeps answering from the env's project (a line on stderr says so): pass `project=<worktree path>`.
+- MCP: without `CLAUDE_PROJECT_DIR`, roots in several projects (a worktree and its primary, or a project nested in another, count as one) make a call without `project` fail with the roots and projects found instead of taking the first root; this includes the Claude desktop app with two or more folders open. Pass `project=<absolute path or slug>`. The same repo gives the same answer whatever the order of the roots: a worktree root wins over its primary.
+
 ### Upgrading
 
 Clients that parsed the JSON of `gm_fn_impact`, `gm_impact`, `gm_cross_query`, `gm_cycles` or `gm_context` (`caller_count`, `impacted_files`, `cycles`, `results`…) must read the text instead. Nothing in graphmind's own hooks or CLI does.
