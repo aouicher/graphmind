@@ -11,7 +11,7 @@ use serde::Serialize;
 use crate::formatting::{
     cap_text, one_line, push_source, symbol_line, CONTEXT_MAX_BYTES, MAX_TEXT_BYTES, SIGNATURE_CHARS,
 };
-use crate::path_kind::is_test_or_doc;
+use graphmind_db::paths::is_test_or_doc;
 
 fn more_note(hidden: usize, what: &str) -> Option<String> {
     (hidden > 0).then(|| format!("  … +{hidden} more {what} (raise limit)"))

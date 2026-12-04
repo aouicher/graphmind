@@ -346,6 +346,9 @@ enum MemoryAction {
         r#type: String,
         #[arg(long)]
         priority: bool,
+        /// Code the fact depends on, as name or name@file (repeatable; names in backticks are anchored automatically)
+        #[arg(long = "anchor")]
+        anchors: Vec<String>,
     },
     /// Search memories
     Search {
@@ -402,6 +405,17 @@ enum MemoryAction {
     Clean {
         #[arg(long, alias = "in")]
         slug: Option<String>,
+    },
+    /// Anchor facts to the code they cite, so a later change to that code flags them
+    Anchor {
+        /// Anchor every fact of the project that has no anchors yet, on the code as it is now
+        #[arg(long, required = true)]
+        backfill: bool,
+        #[arg(long, alias = "in")]
+        slug: Option<String>,
+        /// Show what would be anchored without writing anything
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Full consolidate: expire, purge noise, dedup, auto-promote
     Consolidate {
@@ -753,8 +767,9 @@ fn main() {
                 tags,
                 r#type,
                 priority,
+                anchors,
             } => {
-                commands::memory::add(&content, slug.as_deref(), global, &tags, &r#type, priority);
+                commands::memory::add(&content, slug.as_deref(), global, &tags, &r#type, priority, &anchors);
             }
             MemoryAction::Search { query, slug, limit, max_chars, no_recall } => {
                 commands::memory::search(&query, slug.as_deref(), limit, max_chars, no_recall);
@@ -773,6 +788,9 @@ fn main() {
             }
             MemoryAction::Clean { slug } => {
                 commands::memory::clean(slug.as_deref());
+            }
+            MemoryAction::Anchor { backfill: _, slug, dry_run } => {
+                commands::memory::anchor_backfill(slug.as_deref(), dry_run);
             }
             MemoryAction::Consolidate { slug, dry_run } => {
                 commands::memory::consolidate(slug.as_deref(), dry_run);

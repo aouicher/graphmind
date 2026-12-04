@@ -4,7 +4,7 @@ use graphmind_db::schema::init_database;
 use serde_json::{json, Value};
 
 use crate::formatting::{cap_text, compact_symbol_line, err_text, json_text, push_source, text_content, LIMIT_EDGES, LIMIT_MATCHES, MAX_TEXT_BYTES};
-use crate::path_kind::is_test_or_doc;
+use graphmind_db::paths::is_test_or_doc;
 
 pub(crate) fn with_graph<F>(args: &Value, f: F) -> Value
 where

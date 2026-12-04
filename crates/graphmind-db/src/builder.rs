@@ -472,9 +472,7 @@ impl GraphBuilder {
 
             let lines: Vec<&str> = content.split('\n').collect();
             for sym in &parsed.symbols {
-                let start_idx = (sym.line_start as usize).saturating_sub(1);
-                let end_idx = sym.line_end as usize;
-                let body: String = lines[start_idx..end_idx.min(lines.len())].join("\n");
+                let body = crate::fingerprint::symbol_body(&lines, sym.line_start, sym.line_end);
 
                 let kind_str = match sym.kind {
                     graphmind_core::SymbolKind::Function => "Function",
@@ -819,6 +817,15 @@ impl GraphBuilder {
         }
         None
     }
+}
+
+/// A test for whether every build skips a path (relative to `root`), whatever the project's
+/// settings: a dotfile, a file in a dot-directory, or a default exclude (`target`, `dist`,
+/// `node_modules`…). Ignore files and the project's own excludes are not checked here.
+pub fn skipped_by_default(root: &Path) -> impl Fn(&str) -> bool {
+    let defaults: Vec<String> = DEFAULT_EXCLUDE.iter().map(|s| s.to_string()).collect();
+    let matcher = build_exclude_matcher(root, &defaults);
+    move |rel| rel.split('/').any(|c| c.starts_with('.')) || matcher.matched_path_or_any_parents(rel, false).is_ignore()
 }
 
 /// Project and global exclude patterns as one gitignore-style matcher rooted at the project.

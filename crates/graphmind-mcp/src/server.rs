@@ -116,7 +116,8 @@ pub fn tool_defs() -> Vec<Tool> {
                 "tags": { "type": "array", "items": { "type": "string" }, "description": "Tags for categorization" },
                 "project": { "type": "string", "description": "Project slug or absolute checkout path (optional — for project-scoped facts)" },
                 "global": { "type": "boolean", "description": "Store as global memory (default false) — use for user preferences, cross-project knowledge" },
-                "priority": { "type": "boolean", "description": "Always-inject memory (shown at every session start). Only for the few facts every session needs." }
+                "priority": { "type": "boolean", "description": "Always-inject memory (shown at every session start). Only for the few facts every session needs." },
+                "anchors": { "type": "array", "items": { "type": "string" }, "description": "Code the fact depends on, as \"name\" or \"name@file\" (optional; names in backticks are anchored automatically). graphmind flags the fact when that code changes." }
             },
             "required": ["content"]
         })),
@@ -151,7 +152,8 @@ pub fn tool_defs() -> Vec<Tool> {
                             "content": { "type": "string", "description": "The fact — atomic, specific, one clear statement" },
                             "type": { "type": "string", "description": "Memory type: decision, pattern, convention, bug, context" },
                             "tags": { "type": "array", "items": { "type": "string" }, "description": "Optional tags" },
-                            "priority": { "type": "boolean", "description": "Always-inject memory (shown at every session start). Only for the few facts every session needs." }
+                            "priority": { "type": "boolean", "description": "Always-inject memory (shown at every session start). Only for the few facts every session needs." },
+                            "anchors": { "type": "array", "items": { "type": "string" }, "description": "Code the fact depends on, as \"name\" or \"name@file\" (optional)" }
                         },
                         "required": ["content"]
                     }
