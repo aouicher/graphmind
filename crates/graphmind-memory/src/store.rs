@@ -349,6 +349,14 @@ impl MemoryStore {
         Ok(entry)
     }
 
+    /// The entries of the project file alone, without the global ones (and in file order).
+    pub fn list_project(&self, project: &str) -> Vec<MemoryEntry> {
+        match self.project_path(project) {
+            Ok(path) if path.exists() => self.read_jsonl(&path),
+            _ => Vec::new(),
+        }
+    }
+
     pub fn list(&self, project: Option<&str>) -> Vec<MemoryEntry> {
         let mut entries = Vec::new();
 

@@ -1,4 +1,7 @@
 use graphmind_db::paths::indexed_project_file;
+use graphmind_memory::anchoring::Checkout;
+use graphmind_memory::store::MemoryStore;
+use std::path::Path;
 use graphmind_db::queries::GraphQueries;
 use graphmind_db::schema::init_database;
 use serde_json::{json, Value};
@@ -9,7 +12,7 @@ use crate::formatting::{
     LIMIT_IMPACT, LIMIT_MATCHES, MAX_TEXT_BYTES,
 };
 use crate::graph_helpers::{
-    all_project_slugs, query_symbol_filtered, symbol_query_text, with_graph, SymbolQueryOptions,
+    all_project_slugs, query_symbol_filtered, symbol_query_text, with_graph, MemoryContext, SymbolQueryOptions,
 };
 use crate::render;
 
@@ -45,10 +48,17 @@ fn handle_symbol_query(args: &Value, default_include_content: bool) -> Value {
         include_content,
         format,
         max_matches,
+        memory: None,
     };
 
     if project_slug != Some("*") {
-        return with_graph(args, |gq, proj| query_symbol_filtered(gq, &proj.slug, symbol, &opts));
+        return with_graph(args, |gq, proj| {
+            let key = graphmind_config::Registry::memory_key(&proj.slug);
+            let entries = MemoryStore::new(&graphmind_config::paths::memory_dir()).list_project(&key);
+            let checkout = Checkout::open(Path::new(&proj.path), &graphmind_config::paths::graph_db_path(&proj.slug));
+            let memory = MemoryContext { entries: &entries, key: &key, checkout: &checkout };
+            query_symbol_filtered(gq, &proj.slug, symbol, &SymbolQueryOptions { memory: Some(memory), ..opts })
+        });
     }
 
     // Every project, as compact text whatever `format` says (several JSON documents would not
