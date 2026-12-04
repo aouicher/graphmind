@@ -47,7 +47,7 @@ impl Checkout {
         &self.root
     }
 
-    fn graph(&self) -> Option<GraphQueries<'_>> {
+    pub(crate) fn graph(&self) -> Option<GraphQueries<'_>> {
         self.db.as_ref().map(GraphQueries::new)
     }
 
@@ -63,7 +63,7 @@ impl Checkout {
     }
 
     /// `file` as the graph spells it (relative, `/`-separated), from a relative, `./` or absolute path.
-    fn relative(&self, file: &str) -> Option<String> {
+    pub(crate) fn relative(&self, file: &str) -> Option<String> {
         let path = Path::new(file);
         let canonical = std::fs::canonicalize(&self.root).ok();
         let rel = path
@@ -83,7 +83,7 @@ impl Checkout {
     }
 
     /// The text of `rel`, read only when it is indexed or changed, and inside the checkout.
-    fn read(&self, rel: &str) -> Result<String, Skip> {
+    pub(crate) fn read(&self, rel: &str) -> Result<String, Skip> {
         let path = indexed_project_file(&self.root, rel, |p| self.knows(p)).map_err(|_| Skip::NotIndexed(rel.to_string()))?;
         std::fs::read_to_string(path).map_err(|e| Skip::Failed(format!("cannot read {rel}: {e}")))
     }
@@ -331,14 +331,20 @@ fn anchorable(file: &str, language: &str) -> bool {
     !is_test_or_doc(file) && !DOC_LANGUAGES.contains(&language)
 }
 
-/// An explicit `name@file`: the symbol in that file, else the lines that name it.
-fn in_file(checkout: &Checkout, name: &str, rel: &str) -> Result<Anchor, Skip> {
-    let text = checkout.read(rel)?;
+/// The language of `rel` whose definitions can be anchored: the graph's, else by file name; none
+/// for documents.
+pub(crate) fn code_language(checkout: &Checkout, rel: &str) -> Option<String> {
     let language = checkout
         .graph()
         .and_then(|g| g.file_language(rel).ok().flatten())
         .or_else(|| language_by_name(rel).map(String::from));
-    if let Some(language) = language.filter(|l| !DOC_LANGUAGES.contains(&l.as_str())) {
+    language.filter(|l| !DOC_LANGUAGES.contains(&l.as_str()))
+}
+
+/// An explicit `name@file`: the symbol in that file, else the lines that name it.
+fn in_file(checkout: &Checkout, name: &str, rel: &str) -> Result<Anchor, Skip> {
+    let text = checkout.read(rel)?;
+    if let Some(language) = code_language(checkout, rel) {
         let defs = file_definitions(rel, &text, &language).unwrap_or_default();
         match hashes_of(&defs, name).as_slice() {
             [hash] => return Ok(symbol_anchor(name, rel, hash)),
@@ -374,7 +380,7 @@ fn cited_lines(checkout: &Checkout, name: &str, cited: &[String]) -> Option<Anch
     anchors.next().is_none().then_some(first)
 }
 
-fn line_anchor(name: &str, file: &str, text: &str) -> Result<Anchor, Skip> {
+pub(crate) fn line_anchor(name: &str, file: &str, text: &str) -> Result<Anchor, Skip> {
     let hash = line_fingerprint(text, name).ok_or_else(|| Skip::NotInFile(file.to_string()))?;
     Ok(Anchor { symbol: name.to_string(), file: file.to_string(), line: true, hashes: vec![hash] })
 }
@@ -383,7 +389,7 @@ fn symbol_anchor(name: &str, file: &str, hash: &str) -> Anchor {
     Anchor { symbol: name.to_string(), file: file.to_string(), line: false, hashes: vec![hash.to_string()] }
 }
 
-fn hashes_of<'a>(defs: &'a [FileDefinition], name: &str) -> Vec<&'a str> {
+pub(crate) fn hashes_of<'a>(defs: &'a [FileDefinition], name: &str) -> Vec<&'a str> {
     defs.iter().filter(|d| d.name == name).map(|d| d.hash.as_str()).collect()
 }
 

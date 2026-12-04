@@ -1,70 +1,12 @@
 //! Anchoring a fact when it is saved, against a real checkout and its graph.
 
-use graphmind_db::builder::{BuildOptions, GraphBuilder};
+mod common;
+
+use common::Project;
 use graphmind_memory::anchoring::{anchor_fact, Anchoring, Checkout, MAX_SCANNED_FILES};
 use graphmind_memory::anchors::{status, AnchorStatus};
-use std::path::PathBuf;
-use std::process::Command;
-
-struct Project {
-    _dir: tempfile::TempDir,
-    root: PathBuf,
-    db: PathBuf,
-    cache: PathBuf,
-}
 
 impl Project {
-    /// A checkout with `files`, committed (when `git`) and built.
-    fn new(files: &[(&str, &str)], git: bool) -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("proj");
-        std::fs::create_dir_all(&root).unwrap();
-        let p = Project { root, db: dir.path().join("graph.db"), cache: dir.path().join("cache"), _dir: dir };
-        for (path, text) in files {
-            p.write(path, text);
-        }
-        if git {
-            p.git(&["init", "-q"]);
-            p.commit();
-        }
-        p.build();
-        p
-    }
-
-    fn write(&self, path: &str, text: &str) {
-        let full = self.root.join(path);
-        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
-        std::fs::write(full, text).unwrap();
-    }
-
-    fn git(&self, args: &[&str]) {
-        let ok = Command::new("git")
-            .arg("-C")
-            .arg(&self.root)
-            .env("GIT_CEILING_DIRECTORIES", self._dir.path())
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_INDEX_FILE")
-            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"])
-            .args(args)
-            .output()
-            .unwrap()
-            .status
-            .success();
-        assert!(ok, "git {args:?}");
-    }
-
-    fn commit(&self) {
-        self.git(&["add", "-A"]);
-        self.git(&["commit", "-q", "-m", "c"]);
-    }
-
-    fn build(&self) {
-        std::fs::create_dir_all(&self.cache).unwrap();
-        let mut b = GraphBuilder::new(self.db.to_str().unwrap(), self.cache.to_str().unwrap());
-        b.build(self.root.to_str().unwrap(), &BuildOptions { full: true, ..Default::default() });
-    }
-
     fn anchor(&self, content: &str, explicit: &[&str]) -> Anchoring {
         let explicit: Vec<String> = explicit.iter().map(|s| s.to_string()).collect();
         anchor_fact(content, &explicit, &Checkout::open(&self.root, &self.db))
@@ -80,6 +22,7 @@ impl Project {
             .collect()
     }
 }
+
 
 fn anchored(a: &Anchoring) -> Vec<(String, String, bool)> {
     a.anchors.iter().map(|x| (x.symbol.clone(), x.file.clone(), x.line)).collect()
