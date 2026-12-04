@@ -143,6 +143,13 @@ pub struct ProjectConfig {
     pub link_worktrees: bool,
 }
 
+impl ProjectConfig {
+    /// The slug of the project whose memory this one shares: its `primary`, else itself.
+    pub fn family(&self) -> &str {
+        self.primary.as_deref().unwrap_or(&self.slug)
+    }
+}
+
 fn default_true() -> bool {
     true
 }
@@ -599,7 +606,7 @@ impl Registry {
                 exclude: sibling.exclude.clone(),
                 repo_id: Some(repo_id.clone()),
                 branch: git_identity::current_branch(&here),
-                primary: Some(sibling.primary.clone().unwrap_or(sibling.slug.clone())),
+                primary: Some(sibling.family().to_string()),
                 link_worktrees: true,
             };
             config.projects.insert(slug.clone(), project.clone());

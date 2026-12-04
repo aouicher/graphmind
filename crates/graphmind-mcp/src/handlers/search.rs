@@ -15,8 +15,8 @@ enum Scope {
     One(String),
     /// `project="*"`: every registered project.
     All,
-    /// No `project`: the default project (client roots, `CLAUDE_PROJECT_DIR`, working directory), and no other. Outside any
-    /// registered project (or its worktrees) that is an error, never every project.
+    /// No `project`: the default project (`CLAUDE_PROJECT_DIR`, client roots, working directory), and no
+    /// other. Outside any registered project (or its worktrees) that is an error, never every project.
     Current,
 }
 
