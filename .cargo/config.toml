@@ -1,0 +1,5 @@
+# graphmind's own tests build projects in temp folders, which installed binaries never build
+# (paths::is_temp_checkout). Cargo sets this for test runs and the graphmind processes they start;
+# it isn't compiled into any binary.
+[env]
+GRAPHMIND_ALLOW_TEMP_CHECKOUTS = "1"

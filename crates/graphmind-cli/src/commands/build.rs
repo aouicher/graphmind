@@ -111,6 +111,9 @@ pub fn build_changed_between(slug: Option<&str>, old_head: &str, new_head: &str)
             std::process::exit(1);
         }
     };
+    if skip_temp(&project) {
+        return;
+    }
 
     let output = graphmind_config::git_identity::git_command(Path::new(&project.path))
         .args(["diff", "--name-only", old_head, new_head])
@@ -176,6 +179,21 @@ fn record_build(slug: &str, project_path: &str, lang_names: &[String]) {
 
 /// Builds one project and reports the outcome; false when the build failed (the reason is
 /// printed). Callers decide the exit code.
+/// A project in a temporary folder (see `paths::is_temp_checkout`) is never built or embedded:
+/// says so and returns true, so `build --all` doesn't count it as a failure.
+fn skip_temp(project: &graphmind_config::config::ProjectConfig) -> bool {
+    if !graphmind_config::paths::is_temp_checkout(Path::new(&project.path)) {
+        return false;
+    }
+    println!(
+        "{} Skipped {}: it is in a temporary folder ({}), which graphmind never builds or embeds",
+        ">>".dimmed(),
+        project.slug,
+        project.path
+    );
+    true
+}
+
 fn build_single(slug: &str, full: bool, reset: bool, is_all: bool) -> bool {
     let project = match Registry::get(slug) {
         Some(p) => p,
@@ -184,6 +202,10 @@ fn build_single(slug: &str, full: bool, reset: bool, is_all: bool) -> bool {
             return false;
         }
     };
+
+    if skip_temp(&project) {
+        return true;
+    }
 
     let _build_lock = graphmind_config::lock_build(slug);
 
@@ -517,6 +539,9 @@ pub fn embed_only(slug: Option<&str>, all: bool) {
 }
 
 fn embed_single(slug: &str, emb_config: &graphmind_config::config::EmbeddingConfig) -> EmbedOutcome {
+    if Registry::get(slug).is_some_and(|p| skip_temp(&p)) {
+        return EmbedOutcome::default();
+    }
     let db_path = paths::graph_db_path(slug);
     let db_path_str = db_path.to_string_lossy().to_string();
     let db = graphmind_db::schema::init_database(&db_path_str).unwrap_or_else(|e| {
@@ -532,6 +557,9 @@ fn build_changed_files(slug: &str, changed_paths: &[PathBuf]) -> BuildResult {
         Some(p) => p,
         None => return BuildResult::default(),
     };
+    if graphmind_config::paths::is_temp_checkout(Path::new(&project.path)) {
+        return BuildResult::default();
+    }
 
     let _build_lock = graphmind_config::lock_build(slug);
 
@@ -682,6 +710,9 @@ fn watch_project(slug: &str) {
             std::process::exit(1);
         }
     };
+    if skip_temp(&project) {
+        return;
+    }
 
     println!(
         "{} Watching {} at {}",
