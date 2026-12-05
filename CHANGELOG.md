@@ -5,6 +5,9 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ## [Unreleased]
 
+### Fixed
+- **The search hook works in a project checked out under a temporary folder.** It leaves searches in third-party and scratch folders (`node_modules`, `vendor`, `tmp`, `/tmp`…) to grep, but it matched whole paths, so in a project that itself sits under `/tmp`, `/private/var/folders` or a `tmp` folder no search was ever checked for a code symbol. Inside a registered project, only the part of the path below its root counts now. New: `graphmind which --path` prints the current project's root folder.
+
 ## [0.3.22] - 2026-12-04
 
 ### Fixed
