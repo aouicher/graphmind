@@ -1,5 +1,5 @@
 mod common;
-use common::QueryTestEnv;
+use common::{CliTestEnv, QueryTestEnv};
 use std::fs;
 
 #[test]
@@ -39,12 +39,18 @@ fn sync_updates_claude_md_markers() {
 
 #[test]
 fn sync_all_flag() {
-    let env = QueryTestEnv::new();
-    // Register a writable project dir so --all can write CLAUDE.md there
-    let tmp_dir = tempfile::tempdir().unwrap();
-    env.run_ok(&["register", tmp_dir.path().to_str().unwrap(), "--slug", "sync-all-proj"]);
-    env.run_ok(&["build", "sync-all-proj"]);
+    // `--all` writes into every registered project, so the shared fixture must stay out of HOME.
+    let env = CliTestEnv::new();
+    let projects = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    for (i, dir) in projects.iter().enumerate() {
+        let slug = format!("sync-all-{i}");
+        env.run_ok(&["register", dir.path().to_str().unwrap(), "--slug", &slug]);
+        env.run_ok(&["build", &slug]);
+    }
 
-    let out = env.run(&["sync", "--all"]);
-    assert!(out.status.success(), "sync --all should exit 0, stderr: {}", String::from_utf8_lossy(&out.stderr));
+    env.run_ok(&["sync", "--all"]);
+    for dir in &projects {
+        let content = fs::read_to_string(dir.path().join("CLAUDE.md")).unwrap();
+        assert!(content.contains("<!-- GM:START -->"), "{content}");
+    }
 }
