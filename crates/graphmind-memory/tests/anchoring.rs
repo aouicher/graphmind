@@ -86,19 +86,43 @@ fn prose_words_are_never_anchored() {
 }
 
 #[test]
-fn a_constant_gets_a_line_anchor_explicitly_or_through_a_cited_file() {
-    let fmt = "pub(crate) const LIMIT_MATCHES: usize = 5;\n\npub fn cap(v: &[u8]) -> &[u8] {\n    &v[..LIMIT_MATCHES]\n}\n";
-    let p = Project::new(&[("src/formatting.rs", fmt)], true);
-    let explicit = p.anchor("gm_fn caps matches", &["LIMIT_MATCHES@src/formatting.rs"]);
-    assert_eq!(anchored(&explicit), [("LIMIT_MATCHES".into(), "src/formatting.rs".into(), true)]);
-    let cited = p.anchor("`LIMIT_MATCHES` in formatting.rs caps matches", &[]);
+fn a_name_the_graph_does_not_define_gets_a_line_anchor_explicitly_or_through_a_cited_file() {
+    // Python module constants are not graph symbols, so they get line anchors.
+    let fmt = "LIMIT_MATCHES = 5\n\ndef cap(v):\n    return v[:LIMIT_MATCHES]\n";
+    let p = Project::new(&[("src/formatting.py", fmt)], true);
+    let explicit = p.anchor("gm_fn caps matches", &["LIMIT_MATCHES@src/formatting.py"]);
+    assert_eq!(anchored(&explicit), [("LIMIT_MATCHES".into(), "src/formatting.py".into(), true)]);
+    let cited = p.anchor("`LIMIT_MATCHES` in formatting.py caps matches", &[]);
     assert_eq!(cited.anchors, explicit.anchors);
     let alone = p.anchor("`LIMIT_MATCHES` caps matches", &[]);
     assert!(note_for(&alone, "LIMIT_MATCHES").contains("not a symbol"), "{:?}", report(&alone));
 
-    p.write("src/formatting.rs", &fmt.replace("= 5", "= 10"));
-    let changed = p.anchor("", &["LIMIT_MATCHES@src/formatting.rs"]);
+    p.write("src/formatting.py", &fmt.replace("= 5", "= 10"));
+    let changed = p.anchor("", &["LIMIT_MATCHES@src/formatting.py"]);
     assert_ne!(changed.anchors[0].hashes, explicit.anchors[0].hashes);
+}
+
+#[test]
+fn a_rust_constant_or_enum_variant_is_anchored_on_its_definition() {
+    let src = "pub const LIMIT_MATCHES: usize = 5;\n\npub enum Skip {\n    NotASymbol,\n    Ambiguous(usize),\n}\n";
+    let p = Project::new(&[("src/formatting.rs", src)], true);
+    let a = p.anchor("`LIMIT_MATCHES` caps matches; `Skip::Ambiguous` counts them", &[]);
+    assert_eq!(
+        anchored(&a),
+        [("LIMIT_MATCHES".into(), "src/formatting.rs".into(), false), ("Ambiguous".into(), "src/formatting.rs".into(), false)]
+    );
+    assert!(a.missing().is_empty(), "{:?}", report(&a));
+}
+
+#[test]
+fn a_struct_wins_over_the_variant_of_the_same_name_next_to_it() {
+    let src = "pub struct Request;\n\npub enum Message {\n    Request(Request),\n}\n";
+    let p = Project::new(&[("src/message.rs", src)], true);
+    let expected = [("Request".to_string(), "src/message.rs".to_string(), false)];
+    assert_eq!(anchored(&p.anchor("`Request` is sent as is", &[])), expected);
+    assert_eq!(anchored(&p.anchor("", &["Request@src/message.rs"])), expected);
+    let qualified = p.anchor("`Message::Request` wraps it", &[]);
+    assert_eq!(qualified.anchors[0].hashes, p.anchor("`Request`", &[]).anchors[0].hashes, "the struct's body");
 }
 
 #[test]
@@ -173,11 +197,11 @@ fn the_scan_skips_default_excluded_and_hidden_files() {
 
 #[test]
 fn a_cited_file_that_matches_several_files_gives_no_line_anchor() {
-    let a = "pub const LIMIT_MATCHES: usize = 5;\n";
-    let p = Project::new(&[("src/a/formatting.rs", a), ("src/b/formatting.rs", a)], true);
-    assert!(p.anchor("`LIMIT_MATCHES` lives in formatting.rs", &[]).anchors.is_empty());
-    let one = p.anchor("`LIMIT_MATCHES` lives in a/formatting.rs", &[]);
-    assert_eq!(anchored(&one), [("LIMIT_MATCHES".into(), "src/a/formatting.rs".into(), true)]);
+    let a = "LIMIT_MATCHES = 5\n";
+    let p = Project::new(&[("src/a/formatting.py", a), ("src/b/formatting.py", a)], true);
+    assert!(p.anchor("`LIMIT_MATCHES` lives in formatting.py", &[]).anchors.is_empty());
+    let one = p.anchor("`LIMIT_MATCHES` lives in a/formatting.py", &[]);
+    assert_eq!(anchored(&one), [("LIMIT_MATCHES".into(), "src/a/formatting.py".into(), true)]);
 }
 
 #[test]

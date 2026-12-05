@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 /// Version of the indexed content, stored in `meta.schema_version`: bump it when parsing output
 /// changes so that existing graphs need `build --reset` to be correct. It says nothing about the
 /// tables themselves; that is `LAYOUT_VERSION` (`PRAGMA user_version`), which upgrades in place.
-pub const SCHEMA_VERSION: u32 = 2; // v0.2.134: edge kind classification
+pub const SCHEMA_VERSION: u32 = 3; // Rust constants, statics and enum variants are symbols
 
 pub const SCHEMA_SQL: &str = "
 CREATE TABLE IF NOT EXISTS meta (

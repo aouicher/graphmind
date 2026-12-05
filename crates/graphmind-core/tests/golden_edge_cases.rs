@@ -351,6 +351,36 @@ impl MyHandler {
     assert!(methods.len() >= 2, "should have at least 2 methods (handle, process)");
 }
 
+#[test]
+fn rust_constants_statics_and_variants_are_symbols() {
+    let source = r#"
+/// Most names per fact.
+pub const MAX_ANCHORS: usize = 5;
+static GREETING: &str = "hi";
+
+pub enum Skip {
+    NotASymbol,
+    Ambiguous(usize),
+    Failed { reason: String },
+}
+
+impl Skip {
+    const DEFAULT: Skip = Skip::NotASymbol;
+}
+"#;
+    let parsed = parse_single("test.rs", source, "rust").unwrap();
+    let sym = |name: &str| parsed.symbols.iter().find(|s| s.name == name).unwrap_or_else(|| panic!("{name}"));
+    for name in ["MAX_ANCHORS", "GREETING", "DEFAULT"] {
+        assert_eq!(sym(name).kind, SymbolKind::Constant, "{name}");
+    }
+    for name in ["NotASymbol", "Ambiguous", "Failed"] {
+        assert_eq!(sym(name).kind, SymbolKind::Variant, "{name}");
+    }
+    let doc = sym("MAX_ANCHORS").doc.clone();
+    assert!(doc.as_deref().is_some_and(|d| d.contains("Most names per fact.")), "{doc:?}");
+    assert_eq!((sym("Failed").line_start, sym("Failed").line_end), (9, 9));
+}
+
 // ══════════════════════════════════════════════════════════════════
 // FTS query conversion (unit-level)
 // ══════════════════════════════════════════════════════════════════

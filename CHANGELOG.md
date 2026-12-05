@@ -5,6 +5,13 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ## [Unreleased]
 
+### Added
+- Rust constants, statics and enum variants are symbols (kinds `Constant` and `Variant`): `gm_search`, `gm_fn`, `gm_query` and `gm_outline` find them.
+- A memory fact naming a Rust constant or variant is anchored on its definition instead of being listed as citing code not found. A function or type wins over a variant of the same name.
+
+### Upgrading
+- Run `graphmind build --reset --all` once so existing projects index constants and variants (`build`, `update` and the session notice remind you).
+
 ## [0.3.22] - 2026-12-04
 
 ### Fixed

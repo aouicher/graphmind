@@ -201,7 +201,7 @@ pub fn update(check_only: bool) {
                     "Important:".yellow().bold()
                 );
                 println!(
-                    "  Run {} to reindex all projects with the new edge kinds.",
+                    "  Run {} to reindex all projects.",
                     "graphmind build --reset --all".bold()
                 );
             }

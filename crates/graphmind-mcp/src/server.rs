@@ -35,7 +35,7 @@ pub fn tool_defs() -> Vec<Tool> {
             "properties": {
                 "symbol": { "type": "string", "description": "Symbol name to find" },
                 "file": { "type": "string", "description": "Filter by file path to disambiguate common symbol names" },
-                "kind": { "type": "string", "description": "Filter by symbol kind: Function, Method, Class, Interface, Type" },
+                "kind": { "type": "string", "description": "Filter by symbol kind: Function, Method, Class, Interface, Type, Constant, Variant" },
                 "project": { "type": "string", "description": "Project slug or absolute checkout path (optional — defaults to this server's project; \"*\" for every registered project)" },
                 "limit": { "type": "integer", "description": "Max matching symbols (default 5) and callers/callees (default 15) to return" },
                 "offset": { "type": "integer", "description": "Skip N callers/callees for pagination (default 0)" }
@@ -47,7 +47,7 @@ pub fn tool_defs() -> Vec<Tool> {
             "properties": {
                 "symbol": { "type": "string", "description": "Function name" },
                 "file": { "type": "string", "description": "Filter by file path to disambiguate common symbol names" },
-                "kind": { "type": "string", "description": "Filter by symbol kind: Function, Method, Class, Interface, Type" },
+                "kind": { "type": "string", "description": "Filter by symbol kind: Function, Method, Class, Interface, Type, Constant, Variant" },
                 "project": { "type": "string", "description": "Project slug or absolute checkout path (optional — defaults to this server's project; \"*\" for every registered project)" },
                 "limit": { "type": "integer", "description": "Max matching symbols (default 5) and callers/callees (default 15) to return" },
                 "offset": { "type": "integer", "description": "Skip N callers/callees for pagination (default 0)" }

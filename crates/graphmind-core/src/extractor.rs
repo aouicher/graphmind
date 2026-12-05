@@ -13,6 +13,18 @@ pub enum SymbolKind {
     Method,
     Interface,
     Type,
+    /// A constant or static value.
+    Constant,
+    /// An enum variant.
+    Variant,
+}
+
+impl SymbolKind {
+    /// A constant or enum variant: a value, not code to call or a type to use. A name that also
+    /// names a function or type is that function or type first.
+    pub fn is_value(&self) -> bool {
+        matches!(self, SymbolKind::Constant | SymbolKind::Variant)
+    }
 }
 
 #[cfg_attr(feature = "napi", napi(object))]

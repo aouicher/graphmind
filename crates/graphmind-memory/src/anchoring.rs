@@ -360,7 +360,16 @@ fn qualifies(file: &str, q: Option<&str>, defines: impl Fn(&str) -> bool) -> boo
 /// The graph's definitions of `name` outside tests and documentation.
 fn graph_sites(graph: &GraphQueries, name: &str) -> Result<Vec<Site>, Skip> {
     let sites = graph.definition_sites(name).map_err(|e| Skip::Failed(format!("graph query failed: {e}")))?;
-    Ok(sites.into_iter().filter(|s| anchorable(&s.file, &s.language)).collect())
+    Ok(code_first(sites.into_iter().filter(|s| anchorable(&s.file, &s.language)).collect(), |s| s.value))
+}
+
+/// `defs` without its constants and enum variants, unless they are all it holds: `Request` is the
+/// struct, not the variant `Message::Request(Request)` next to it.
+fn code_first<T>(defs: Vec<T>, value: impl Fn(&T) -> bool) -> Vec<T> {
+    if defs.iter().all(&value) {
+        return defs;
+    }
+    defs.into_iter().filter(|d| !value(d)).collect()
 }
 
 /// A file whose definitions can carry a symbol anchor: code, not a test or a document.
@@ -427,7 +436,8 @@ fn symbol_anchor(name: &str, file: &str, hash: &str) -> Anchor {
 }
 
 pub(crate) fn hashes_of<'a>(defs: &'a [FileDefinition], name: &str) -> Vec<&'a str> {
-    defs.iter().filter(|d| d.name == name).map(|d| d.hash.as_str()).collect()
+    let named = defs.iter().filter(|d| d.name == name).collect();
+    code_first(named, |d| d.value).into_iter().map(|d| d.hash.as_str()).collect()
 }
 
 /// The checkout's changed and new files, newest first.

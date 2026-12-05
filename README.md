@@ -470,7 +470,7 @@ Memories persist indefinitely until explicitly deleted. They are recalled automa
 
 ### Anchors: facts that know when they are stale
 
-A fact is **anchored** to the code it names when it is saved: a function, method, class or type (fingerprint of its body), or a constant or config key (fingerprint of the lines that use it). Put code names in backticks, or pass `--anchor name[@file]` (MCP: `anchors`). Global facts are never anchored, and a fact that cannot be anchored is still saved.
+A fact is **anchored** to the code it names when it is saved: a function, method, class, type, or a Rust constant or enum variant (fingerprint of its body), or a constant in another language, or a config key (fingerprint of the lines that use it). Put code names in backticks, or pass `--anchor name[@file]` (MCP: `anchors`). Global facts are never anchored, and a fact that cannot be anchored is still saved.
 
 When the fact is recalled, its anchors are compared with your working tree and the graph, not with git history. The worst one adds a short suffix to the fact's line in `memory search`, `memory list` and the hooks:
 

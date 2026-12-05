@@ -49,6 +49,8 @@ pub fn symbol_body(lines: &[&str], start: u32, end: u32) -> String {
 pub struct FileDefinition {
     pub name: String,
     pub hash: String,
+    /// A constant or enum variant ([`graphmind_core::SymbolKind::is_value`]).
+    pub value: bool,
 }
 
 /// The definitions in `text`, the content of the file at `path` in `language`, each body cut the
@@ -62,7 +64,11 @@ pub fn file_definitions(path: &str, text: &str, language: &str) -> Result<Vec<Fi
         .symbols
         .iter()
         .filter(|s| seen.insert((s.name.as_str(), s.line_start)))
-        .map(|s| FileDefinition { name: s.name.clone(), hash: fingerprint(&symbol_body(&lines, s.line_start, s.line_end)) })
+        .map(|s| FileDefinition {
+            name: s.name.clone(),
+            hash: fingerprint(&symbol_body(&lines, s.line_start, s.line_end)),
+            value: s.kind.is_value(),
+        })
         .collect())
 }
 
@@ -89,6 +95,8 @@ pub struct Site {
     pub file: String,
     pub line: i64,
     pub language: String,
+    /// A constant or enum variant.
+    pub value: bool,
 }
 
 /// One definition of a name in the graph. `hash` is the fingerprint of its stored body, or
@@ -124,10 +132,10 @@ impl GraphQueries<'_> {
     /// definition can be stored under two kinds.
     pub fn definition_sites(&self, name: &str) -> rusqlite::Result<Vec<Site>> {
         let mut stmt = self.db.prepare(
-            "SELECT DISTINCT s.file, s.line_start, COALESCE(f.language, '') FROM symbols s
+            "SELECT DISTINCT s.file, s.line_start, COALESCE(f.language, ''), s.kind IN ('Constant', 'Variant') FROM symbols s
              JOIN files f ON f.path = s.file WHERE s.name = ?1 ORDER BY s.file, s.line_start",
         )?;
-        let rows = stmt.query_map([name], |r| Ok(Site { file: r.get(0)?, line: r.get(1)?, language: r.get(2)? }))?;
+        let rows = stmt.query_map([name], |r| Ok(Site { file: r.get(0)?, line: r.get(1)?, language: r.get(2)?, value: r.get(3)? }))?;
         rows.collect()
     }
 

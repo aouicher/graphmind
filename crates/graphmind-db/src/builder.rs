@@ -480,6 +480,8 @@ impl GraphBuilder {
                     graphmind_core::SymbolKind::Method => "Method",
                     graphmind_core::SymbolKind::Interface => "Interface",
                     graphmind_core::SymbolKind::Type => "Type",
+                    graphmind_core::SymbolKind::Constant => "Constant",
+                    graphmind_core::SymbolKind::Variant => "Variant",
                 };
 
                 // Same name and kind as a symbol already in this file (in source order): update
@@ -561,32 +563,18 @@ impl GraphBuilder {
 
         for (rel_path, call_sites) in &pending_calls {
             for cs in call_sites {
-                let caller_id: Option<i64> = self.db.query_row(
-                    "SELECT id FROM symbols WHERE name = ?1 AND file = ?2",
-                    params![cs.caller, rel_path],
-                    |r| r.get(0),
-                ).ok();
+                let caller_id = self.symbol_in_file(&cs.caller, rel_path);
 
                 let Some(caller_id) = caller_id else { continue };
 
                 // 1. Same file
-                let callee_id: Option<i64> = self.db.query_row(
-                    "SELECT id FROM symbols WHERE name = ?1 AND file = ?2",
-                    params![cs.callee, rel_path],
-                    |r| r.get(0),
-                ).ok();
+                let callee_id = self.symbol_in_file(&cs.callee, rel_path);
 
                 // 2. Import-resolved file
                 let callee_id = callee_id.or_else(|| {
                     import_map.get(rel_path.as_str())
                         .and_then(|m| m.get(&cs.callee))
-                        .and_then(|target_file| {
-                            self.db.query_row(
-                                "SELECT id FROM symbols WHERE name = ?1 AND file = ?2",
-                                params![cs.callee, target_file],
-                                |r| r.get(0),
-                            ).ok()
-                        })
+                        .and_then(|target_file| self.symbol_in_file(&cs.callee, target_file))
                 });
 
                 // 3. Receiver-scoped lookup (if receiver is a known class/module)
@@ -610,8 +598,10 @@ impl GraphBuilder {
                 let (callee_id, confidence) = if let Some(id) = callee_id {
                     (Some(id), 1.0f64)
                 } else {
+                    // A call never targets a constant or variant defined elsewhere: `Ok(..)`
+                    // would land on any enum variant named `Ok`.
                     let global_id: Option<i64> = self.db.query_row(
-                        "SELECT id FROM symbols WHERE name = ?1",
+                        "SELECT id FROM symbols WHERE name = ?1 AND kind NOT IN ('Constant', 'Variant') ORDER BY id",
                         params![cs.callee],
                         |r| r.get(0),
                     ).ok();
@@ -633,23 +623,25 @@ impl GraphBuilder {
         }
 
         for (rel_path, imports) in &pending_imports {
+            // Import edges start from the file's first symbol, a constant or variant only when
+            // the file holds nothing else.
+            let source_id: Option<i64> = self.db.query_row(
+                "SELECT id FROM symbols WHERE file = ?1 ORDER BY kind IN ('Constant', 'Variant'), id LIMIT 1",
+                params![rel_path],
+                |r| r.get(0),
+            ).ok();
+            let Some(source_id) = source_id else { continue };
             for imp in imports {
                 let resolved_file = self.resolve_import_path(&imp.source, rel_path);
 
                 for spec in &imp.specifiers {
                     let clean_spec = spec.trim_start_matches("* as ");
 
-                    let target_id: Option<i64> = if let Some(ref rf) = resolved_file {
+                    let target_id = resolved_file.as_deref().and_then(|rf| self.symbol_in_file(clean_spec, rf)).or_else(|| {
+                        // An unresolved import (`std::fs::{File}`) never lands on an enum variant;
+                        // constants stay, as `use crate::..::LIMIT` often resolves only by name.
                         self.db.query_row(
-                            "SELECT id FROM symbols WHERE name = ?1 AND file = ?2",
-                            params![clean_spec, rf],
-                            |r| r.get(0),
-                        ).ok()
-                    } else {
-                        None
-                    }.or_else(|| {
-                        self.db.query_row(
-                            "SELECT id FROM symbols WHERE name = ?1",
+                            "SELECT id FROM symbols WHERE name = ?1 AND kind != 'Variant' ORDER BY kind = 'Constant', id",
                             params![clean_spec],
                             |r| r.get(0),
                         ).ok()
@@ -657,21 +649,13 @@ impl GraphBuilder {
 
                     let Some(target_id) = target_id else { continue };
 
-                    let source_id: Option<i64> = self.db.query_row(
-                        "SELECT id FROM symbols WHERE file = ?1 LIMIT 1",
-                        params![rel_path],
-                        |r| r.get(0),
-                    ).ok();
-
-                    if let Some(source_id) = source_id {
-                        if let Err(e) = self.db.execute(
-                            "INSERT INTO edges (from_id, to_id, kind, file) VALUES (?1, ?2, ?3, ?4)",
-                            params![source_id, target_id, "imports", rel_path],
-                        ) {
-                            eprintln!("warn: failed to insert import edge in {}: {}", display_path(rel_path), e);
-                        } else {
-                            total_edges += 1;
-                        }
+                    if let Err(e) = self.db.execute(
+                        "INSERT INTO edges (from_id, to_id, kind, file) VALUES (?1, ?2, ?3, ?4)",
+                        params![source_id, target_id, "imports", rel_path],
+                    ) {
+                        eprintln!("warn: failed to insert import edge in {}: {}", display_path(rel_path), e);
+                    } else {
+                        total_edges += 1;
                     }
                 }
             }
@@ -697,6 +681,18 @@ impl GraphBuilder {
 
     pub fn database(&self) -> &Connection {
         &self.db
+    }
+
+    /// The symbol `name` in `file`: a constant or enum variant only when nothing else there has
+    /// that name, so a lookup lands where it did before they were symbols.
+    fn symbol_in_file(&self, name: &str, file: &str) -> Option<i64> {
+        self.db
+            .query_row(
+                "SELECT id FROM symbols WHERE name = ?1 AND file = ?2 ORDER BY kind IN ('Constant', 'Variant'), id",
+                params![name, file],
+                |r| r.get(0),
+            )
+            .ok()
     }
 
     /// Source files under `project_path` (only those in `only`, when given), skipping:
