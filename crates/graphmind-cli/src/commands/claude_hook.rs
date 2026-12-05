@@ -169,11 +169,37 @@ add_candidates() { # $1 dir, $2 patterns
     done < <(symbol_names "$p")
   done <<< "$2"
 }
-outside() { # any operand under a folder graphmind never indexes?
-  local t
+# The registered project's root for a folder, cached per folder ("" outside any project).
+ROOT_DIR=""; ROOT=""
+project_root() {
+  if [ "$1" != "$ROOT_DIR" ]; then
+    ROOT_DIR="$1"
+    ROOT=$(cd "$1" 2>/dev/null && graphmind which --path 2>/dev/null)
+  fi
+  printf '%s' "$ROOT"
+}
+# A path made absolute against folder $2, with symlinks resolved where it exists (/tmp is
+# /private/tmp on macOS, and the registry holds the resolved path).
+absolute() {
+  local t="$1"
+  case "$t" in /*) ;; *) t="$2/$t" ;; esac
+  if [ -d "$t" ]; then (cd "$t" 2>/dev/null && pwd -P) || printf '%s' "$t"
+  elif [ -d "$(dirname "$t")" ]; then printf '%s/%s' "$(cd "$(dirname "$t")" && pwd -P)" "$(basename "$t")"
+  else printf '%s' "$t"; fi
+}
+outside() { # any operand (relative to folder $2, default the cwd) under a folder graphmind never indexes?
+  local t base="${2:-$PWD}" root
   for t in $1; do
     case "$t" in -*) continue ;; esac
     t="${t/#\~/$HOME}"
+    case "$t" in *'*'*|*'?'*|*'['*) echo "$t" | grep -qE "$OUTSIDE" && return 0; continue ;; esac
+    t=$(absolute "$t" "$base")
+    # Inside a registered project only the part below its root counts: a project checked out
+    # under /tmp or a tmp folder is still indexed code.
+    root=$(project_root "$base")
+    if [ -n "$root" ] && { [ "$t" = "$root" ] || [ "${t#"$root"/}" != "$t" ]; }; then
+      t="${t#"$root"}"; t="${t#/}"
+    fi
     echo "$t" | grep -qE "$OUTSIDE" && return 0
   done
   return 1
@@ -223,8 +249,8 @@ case "$TOOL_NAME" in
             [ $COUNTING = 1 ] && continue
             KIND=search
             [ -z "$DIR" ] && continue
-            outside "$OPERANDS" && continue
-            outside "$DIR" && continue
+            outside "$OPERANDS" "$DIR" && continue
+            outside "$DIR" "$DIR" && continue
             echo "$OPERANDS" | grep -qiE "$NONCODE" && continue
             add_candidates "$DIR" "$PATTERNS" ;;
         esac
