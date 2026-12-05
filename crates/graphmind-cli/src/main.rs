@@ -84,7 +84,7 @@ enum Commands {
         /// Filter by file path
         #[arg(long)]
         file: Option<String>,
-        /// Filter by symbol kind (Function, Method, Class, Interface, Type)
+        /// Filter by symbol kind (Function, Method, Class, Interface, Type, Constant, Variant)
         #[arg(long)]
         kind: Option<String>,
         /// Max callers/callees to show (default 15)
@@ -104,7 +104,7 @@ enum Commands {
         /// Filter by file path to disambiguate common symbol names
         #[arg(long)]
         file: Option<String>,
-        /// Filter by symbol kind (Function, Method, Class, Interface, Type)
+        /// Filter by symbol kind (Function, Method, Class, Interface, Type, Constant, Variant)
         #[arg(long)]
         kind: Option<String>,
         /// Max callers/callees to show (default 15)

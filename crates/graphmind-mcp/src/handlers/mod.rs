@@ -45,7 +45,7 @@ pub fn update_notice() -> Option<String> {
         });
         if stale {
             Some(
-                "⚠ Graph index schema is outdated. Run `graphmind build --reset --all` to reindex with current edge kinds.".to_string()
+                "⚠ Graph index schema is outdated. Run `graphmind build --reset --all` to reindex.".to_string()
             )
         } else {
             None

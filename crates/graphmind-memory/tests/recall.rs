@@ -148,14 +148,14 @@ fn a_file_ahead_of_the_graph_for_too_long_is_stale() {
 
 #[test]
 fn a_line_anchor_is_judged_on_the_file_as_it_is_on_disk() {
-    let fmt = "pub const LIMIT_MATCHES: usize = 5;\n\npub fn cap() -> usize {\n    LIMIT_MATCHES\n}\n";
-    let p = Project::new(&[("src/formatting.rs", fmt)], true);
-    let f = fact(&p, "`LIMIT_MATCHES` in formatting.rs caps matches");
+    let fmt = "LIMIT_MATCHES = 5\n\ndef cap():\n    return LIMIT_MATCHES\n";
+    let p = Project::new(&[("src/formatting.py", fmt)], true);
+    let f = fact(&p, "`LIMIT_MATCHES` in formatting.py caps matches");
     assert!(f.entry.anchors[0].line);
     assert_eq!(f.suffix(&p), None);
-    p.write("src/formatting.rs", &fmt.replace("= 5", "= 10"));
+    p.write("src/formatting.py", &fmt.replace("= 5", "= 10"));
     assert_eq!(f.suffix(&p).as_deref(), Some(" ⚠ changed: LIMIT_MATCHES"), "no rebuild needed");
-    p.write("src/formatting.rs", "pub fn cap() {}\n");
+    p.write("src/formatting.py", "def cap():\n    pass\n");
     assert_eq!(f.suffix(&p).as_deref(), Some(" ⚠ gone: LIMIT_MATCHES"));
 }
 

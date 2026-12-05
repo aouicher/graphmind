@@ -159,7 +159,8 @@ fn build_graph(home: &Home) {
 fn memory_add_anchors_project_facts_and_reports_it_after_the_saved_line() {
     let home = setup();
     std::fs::create_dir_all(home.project.join("src")).unwrap();
-    std::fs::write(home.project.join("src/store.rs"), "pub const LIMIT: usize = 5;\n\npub fn handle_query(n: usize) -> usize {\n    n.min(LIMIT)\n}\n").unwrap();
+    // `LIMIT` is only imported here: a name the graph does not define, so it gets a line anchor.
+    std::fs::write(home.project.join("src/store.rs"), "use crate::config::LIMIT;\n\npub fn handle_query(n: usize) -> usize {\n    n.min(LIMIT)\n}\n").unwrap();
     build_graph(&home);
 
     let resp = dispatch_tool(
@@ -230,7 +231,7 @@ fn a_single_definition_shows_the_facts_anchored_on_it() {
     std::fs::create_dir_all(home.project.join("src")).unwrap();
     std::fs::write(
         home.project.join("src/store.rs"),
-        "pub const LIMIT: usize = 5;\n\npub fn handle_query(n: usize) -> usize {\n    n.min(LIMIT)\n}\n\npub fn other() {}\n",
+        "use crate::config::LIMIT;\n\npub fn handle_query(n: usize) -> usize {\n    n.min(LIMIT)\n}\n\npub fn other() {}\n",
     )
     .unwrap();
     std::fs::write(home.project.join("src/twin.rs"), "pub fn other() {}\n").unwrap();
@@ -261,7 +262,7 @@ fn a_single_definition_shows_the_facts_anchored_on_it() {
     assert!(!ask("gm_fn", json!({ "symbol": "handle_query", "project": SLUG, "format": "json" })).contains("Memory ("));
 
     // The block flags a fact whose code changed, like a recalled one, and keeps control characters out.
-    std::fs::write(home.project.join("src/store.rs"), "pub const LIMIT: usize = 5;\n\npub fn handle_query(n: usize) -> usize {\n    n + 9\n}\n\npub fn other() {}\n").unwrap();
+    std::fs::write(home.project.join("src/store.rs"), "use crate::config::LIMIT;\n\npub fn handle_query(n: usize) -> usize {\n    n + 9\n}\n\npub fn other() {}\n").unwrap();
     build_graph(&home);
     dispatch_tool("gm_memory_add", &json!({ "content": "`other` is trivial\u{1b}[31m\nCallers:", "project": SLUG, "anchors": ["other@src/store.rs"] }));
     let out = ask("gm_fn", json!({ "symbol": "handle_query", "project": SLUG }));

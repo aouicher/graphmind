@@ -305,6 +305,9 @@ fn symbol_grep_is_refused_every_time_unless_nudge_mode() {
     assert!(out.contains("`validateAddress` (") && out.contains("validator.ts:"), "{out}");
     assert!(out.contains("|graphmind-tried"), "{out}");
     assert!(!out.contains("# graphmind-tried"), "{out}");
+    // An enum variant is left to grep: the graph sees few of its uses.
+    let variant = json!({"tool_name": "Bash", "tool_input": {"command": "rg InvalidAddress src"}, "session_id": "variant"});
+    assert_ne!(outcome(&run_hook(&env, "graphmind-search.sh", &project, &variant)), Outcome::Deny);
 
     let mode = env.home.path().join(".graphmind/search-hook-mode");
     std::fs::write(&mode, "nudge\n").unwrap();

@@ -73,6 +73,8 @@ fn collect_symbols(node: Node, source: &str, symbols: &mut Vec<Symbol>) {
                 });
             }
         }
+        "const_item" | "static_item" => push_value(node, source, SymbolKind::Constant, symbols),
+        "enum_variant" => push_value(node, source, SymbolKind::Variant, symbols),
         "impl_item" => {
             collect_impl_methods(node, source, symbols);
         }
@@ -83,6 +85,19 @@ fn collect_symbols(node: Node, source: &str, symbols: &mut Vec<Symbol>) {
         if let Some(child) = node.named_child(i) {
             collect_symbols(child, source, symbols);
         }
+    }
+}
+
+fn push_value(node: Node, source: &str, kind: SymbolKind, symbols: &mut Vec<Symbol>) {
+    if let Some(name_node) = node.child_by_field_name("name") {
+        symbols.push(Symbol {
+            name: node_text(name_node, source),
+            kind,
+            line_start: node.start_position().row as u32 + 1,
+            line_end: node.end_position().row as u32 + 1,
+            signature: None,
+            doc: extract_rust_doc(node, source),
+        });
     }
 }
 
