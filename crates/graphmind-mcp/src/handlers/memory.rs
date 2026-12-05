@@ -10,7 +10,7 @@ use std::path::Path;
 
 use crate::formatting::{err_text, text_content};
 use crate::graph_helpers::{explicit_project, resolve_project};
-use crate::search_helpers::load_embed_engine;
+use crate::search_helpers::load_memory_embed_engine;
 
 /// The key the `project` argument's memory is stored under: the primary project's for a
 /// linked worktree, else the slug (see `Registry::memory_key`). `Ok(None)` without a
@@ -47,7 +47,7 @@ pub(crate) fn handle_memory_search(args: &Value) -> Value {
     let current: std::collections::HashMap<&str, &str> =
         all_entries.iter().map(|e| (e.id.as_str(), e.content.as_str())).collect();
     let semantic_ids: Vec<String> = if emb_db_path.exists() {
-        if let Some(engine) = load_embed_engine() {
+        if let Some(engine) = load_memory_embed_engine() {
             graphmind_embeddings::search::semantic_search_memory(
                 &emb_db_path,
                 query,
@@ -152,7 +152,7 @@ pub(crate) fn handle_memory_update(args: &Value) -> Value {
         Ok(entry) => {
             // Keep the semantic index in step with the new text (best-effort).
             if content_changed {
-                if let Some(engine) = load_embed_engine() {
+                if let Some(engine) = load_memory_embed_engine() {
                     reindex_memory(&graphmind_config::paths::memory_embedding_db_path(), engine.as_ref(), &entry.id, &entry.content);
                 }
             }
@@ -238,7 +238,7 @@ pub(crate) fn handle_memory_add(args: &Value) -> Value {
     };
 
     // Vectorize and store embedding for semantic search (best-effort)
-    if let Some(engine) = load_embed_engine() {
+    if let Some(engine) = load_memory_embed_engine() {
         reindex_memory(&graphmind_config::paths::memory_embedding_db_path(), engine.as_ref(), &entry.id, content);
     }
 
@@ -272,7 +272,7 @@ pub(crate) fn handle_session_analyze(args: &Value) -> Value {
     let existing = store.list(project.as_deref());
 
     let emb_db_path = graphmind_config::paths::memory_embedding_db_path();
-    let engine = load_embed_engine();
+    let engine = load_memory_embed_engine();
 
     let checkout = anchor_checkout(args, &project, global);
 
