@@ -121,6 +121,10 @@ pub fn add(content: &str, slug: Option<&str>, global: bool, tags: &[String], ent
         std::process::exit(1);
     });
 
+    // Vectorize for semantic search (best-effort, like gm_memory_add): without it the entry is
+    // invisible to gm_memory_search's semantic half.
+    reindex(&entry.id, content);
+
     let prio_str = if priority { " \u{2605}priority" } else { "" };
     println!(
         "{} Memory added: {} ({}{})",
@@ -448,7 +452,10 @@ pub fn delete(id: &str, slug: Option<&str>) {
     let store = get_store();
     let project = resolve_memory_project(slug);
     match store.delete_entry(id, project.as_deref()) {
-        Ok(full) => println!("{} Memory deleted: {}", "OK".green().bold(), full.dimmed()),
+        Ok(full) => {
+            forget(std::slice::from_ref(&full));
+            println!("{} Memory deleted: {}", "OK".green().bold(), full.dimmed());
+        }
         Err(e) => {
             eprintln!("{} {}: {}", "Error:".red().bold(), e, id);
             std::process::exit(1);
@@ -467,7 +474,76 @@ pub fn run_consolidate(slug: Option<&str>, dry_run: bool) -> Report {
         promote_after: graphmind_config::config::load_config().memory.auto_promote_threshold(),
         dry_run,
     };
-    consolidate::consolidate(&store, project.as_deref(), &policy)
+    let report = consolidate::consolidate(&store, project.as_deref(), &policy);
+    if !dry_run {
+        forget(&report.removed);
+    }
+    report
+}
+
+/// Drop the vectors of deleted entries, so the embeddings file doesn't keep their old text
+/// (best-effort; `graphmind memory reindex` deletes any left behind).
+fn forget(ids: &[String]) {
+    graphmind_embeddings::search::forget_memories(&paths::memory_embedding_db_path(), ids);
+}
+
+/// Entries per embedding call in `memory reindex`: small enough that a failed call loses little,
+/// large enough that a full reindex is a handful of calls.
+const REINDEX_BATCH: usize = 64;
+
+/// `graphmind memory reindex` — embed every entry with no vector or a stale one (`--all`: every
+/// entry), delete vectors whose entry is gone, and compact the file so deleted text doesn't stay
+/// in its free pages. Prints counts only, never entry text. Exits 1 when an embedding failed.
+pub fn reindex_all(all: bool, dry_run: bool) {
+    let Some(engine) = graphmind_embeddings::factory::engine_from_config(&graphmind_config::load_config().embedding) else {
+        eprintln!("{} no embedding engine is configured (embedding.mode); nothing to index", "Error:".red().bold());
+        std::process::exit(1);
+    };
+    let (entries, complete) = get_store().all_entries();
+    let pairs: Vec<(String, String)> = entries.into_iter().map(|e| (e.id, e.content)).collect();
+    let options = graphmind_embeddings::search::ReindexOptions { batch: REINDEX_BATCH, all, dry_run };
+    let report = match graphmind_embeddings::search::reindex_memories(
+        &paths::memory_embedding_db_path(),
+        engine.as_ref(),
+        &pairs,
+        complete,
+        options,
+    ) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("{} embeddings file: {e}", "Error:".red().bold());
+            std::process::exit(1);
+        }
+    };
+
+    let mode = if dry_run { " (dry-run: nothing changed)" } else { "" };
+    println!("{} Memory reindex{mode}:", "OK".green().bold());
+    println!("  {} entries, {} without a vector, {} with a stale one", pairs.len(), report.missing, report.stale);
+    if report.empty > 0 {
+        println!("  {} with empty text skipped (nothing to embed; `memory show` or `memory delete` them)", report.empty);
+    }
+    if !dry_run {
+        println!("  {} embedded with {}, {} failed", report.embedded, engine.model_id(), report.failed);
+    }
+    let orphan_note = if dry_run {
+        "to delete"
+    } else if complete {
+        "deleted"
+    } else {
+        "kept: a memory file couldn't be read in full, so their entries may still exist"
+    };
+    println!("  {} vectors of deleted entries {orphan_note}", report.orphans);
+    if dry_run {
+        println!("  {} free pages in the file", report.free_pages_before);
+    } else {
+        println!("  file compacted: {} free pages before, {} after", report.free_pages_before, report.free_pages_after);
+    }
+    if let Some(err) = &report.first_error {
+        eprintln!("{} first embedding error: {err}", "Warning:".yellow().bold());
+    }
+    if report.failed > 0 {
+        std::process::exit(1);
+    }
 }
 
 /// `graphmind memory clean` — steps A+B+C+D, no external API.

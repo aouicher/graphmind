@@ -430,6 +430,15 @@ enum MemoryAction {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Embed entries with no vector or a stale one, delete vectors of deleted entries, compact the file
+    Reindex {
+        /// Re-embed every entry (after changing the embedding model)
+        #[arg(long)]
+        all: bool,
+        /// Count what would change without embedding or writing anything
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(clap::Subcommand)]
@@ -802,6 +811,9 @@ fn main() {
             }
             MemoryAction::Consolidate { slug, dry_run } => {
                 commands::memory::consolidate(slug.as_deref(), dry_run);
+            }
+            MemoryAction::Reindex { all, dry_run } => {
+                commands::memory::reindex_all(all, dry_run);
             }
         },
         Commands::Cross { action } => match action {
