@@ -5,6 +5,8 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ## [Unreleased]
 
+## [0.3.23] - 2026-12-05
+
 ### Added
 - Rust constants, statics and enum variants are symbols (kinds `Constant` and `Variant`): `gm_search`, `gm_fn`, `gm_query` and `gm_outline` find them.
 - A memory fact naming a Rust constant or variant is anchored on its definition instead of being listed as citing code not found. A function or type wins over a variant of the same name.
