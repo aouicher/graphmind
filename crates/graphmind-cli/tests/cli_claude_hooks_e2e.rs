@@ -342,6 +342,45 @@ fn symbol_grep_is_refused_every_time_unless_nudge_mode() {
     assert_eq!(outcome(&run_hook(&env, "graphmind-search.sh", &project, &symbol)), Outcome::Nothing, "off");
 }
 
+/// A project checked out under a temporary folder (`/tmp`, `/private/var/folders/…`, a `tmp`
+/// folder) is still indexed code: only the part of a path below the project's root decides
+/// whether a search target is third-party or scratch.
+#[test]
+fn symbol_grep_is_refused_in_a_project_under_a_tmp_folder() {
+    if std::process::Command::new("jq").arg("--version").output().is_err() {
+        return; // the hooks need jq
+    }
+    let env = CliTestEnv::new();
+    current_setup(&env);
+    // The temp home already sits in a temporary folder; `tmp/` adds a `tmp` path component.
+    let project = env.home.path().join("tmp/sample-project");
+    std::fs::create_dir_all(project.parent().unwrap()).unwrap();
+    let copied = std::process::Command::new("cp").arg("-R").arg(env.fixture_path()).arg(&project).status().unwrap();
+    assert!(copied.success());
+    let project = project.canonicalize().unwrap();
+    env.run_ok(&["register", project.to_str().unwrap(), "--slug", "tmp-proj"]);
+    env.run_ok(&["build", "tmp-proj"]);
+    env.run_ok(&["install", "hook-claude"]);
+    assert_eq!(env.run_ok_in(&project.join("src"), &["which", "--path"]).trim(), project.to_str().unwrap());
+
+    let bash = |c: &str| json!({"tool_name": "Bash", "tool_input": {"command": c}});
+    let cases = [
+        (bash("rg validateAddress src"), Outcome::Deny),
+        (bash("cd src && rg validateAddress"), Outcome::Deny),
+        (bash(&format!("rg validateAddress {}", project.join("src").display())), Outcome::Deny),
+        (json!({"tool_name": "Grep", "tool_input": {"pattern": "validateAddress", "path": project.join("src").to_str().unwrap()}}), Outcome::Deny),
+        // Third-party and scratch folders inside the project are still left to grep.
+        (bash("grep -rn validateAddress node_modules/pkg"), Outcome::Remind),
+        (bash("grep -rn validateAddress tmp/copy"), Outcome::Remind),
+        (json!({"tool_name": "Grep", "tool_input": {"pattern": "validateAddress", "path": "/private/tmp/elsewhere"}}), Outcome::Remind),
+    ];
+    for (i, (mut input, expected)) in cases.into_iter().enumerate() {
+        input["session_id"] = json!(format!("tmp-{i}"));
+        let out = run_hook(&env, "graphmind-search.sh", &project, &input);
+        assert_eq!(outcome(&out), expected, "{input}: {out}");
+    }
+}
+
 /// A registered project whose graph is not built yet cannot answer a symbol lookup: the grep
 /// only gets the reminder.
 #[test]
