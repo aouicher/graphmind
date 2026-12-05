@@ -887,3 +887,18 @@ fn anchors_round_trip_through_the_store_file() {
     let read = MemoryStore::new(&memory_dir).get("a1b2c3d4", Some("proj")).unwrap();
     assert_eq!(read.anchors, entry.anchors);
 }
+
+/// Adding an entry with empty or whitespace-only content is refused and writes nothing: it
+/// would be an entry recall injects as an empty fact, matched on its tags.
+#[test]
+fn add_refuses_empty_content() {
+    let (store, _dir) = make_store();
+    for blank in ["", "   ", "\n\t "] {
+        let err = store.add(blank, AddOptions { tags: vec!["t".into()], ..AddOptions::default() }).unwrap_err();
+        assert_eq!(err, MemoryError::EmptyNewEntry, "{blank:?}");
+        let err = store.add(blank, AddOptions { project: Some("proj".into()), ..AddOptions::default() }).unwrap_err();
+        assert_eq!(err, MemoryError::EmptyNewEntry, "{blank:?}");
+    }
+    assert!(store.list(Some("proj")).is_empty(), "nothing was written");
+    assert!(!store.global_path().exists(), "no file was created");
+}
