@@ -50,8 +50,8 @@ fn a_unique_symbol_is_anchored_and_recalls_ok() {
 
 #[test]
 fn a_ruby_module_reopened_in_several_files_is_a_namespace_and_left_out_quietly() {
-    let deposits = "module BankTransactions\n  class Deposit\n    def amount; end\n  end\nend\n";
-    let imports = "module BankTransactions\n  class Import\n    def rows; end\n  end\nend\n";
+    let deposits = "module Bank\n  module BankTransactions\n    class Deposit\n      def amount; end\n    end\n  end\nend\n";
+    let imports = "module Bank\n  module BankTransactions\n    class Import\n      def rows; end\n    end\n  end\nend\n";
     let client = "module Dfns\n  def self.call; end\nend\n";
     let p = Project::new(
         &[("app/models/bank_transactions/deposit.rb", deposits), ("app/forms/bank_transactions/import.rb", imports), ("app/lib/dfns.rb", client)],
@@ -61,10 +61,11 @@ fn a_ruby_module_reopened_in_several_files_is_a_namespace_and_left_out_quietly()
     assert_eq!(anchored(&a), [("Dfns".into(), "app/lib/dfns.rb".into(), false)], "a module defined once still anchors");
     assert_eq!(report(&a), ["Anchored: Dfns (app/lib/dfns.rb)"]);
     assert!(a.missing().is_empty());
-    let asked = p.anchor("", &["BankTransactions"]);
+    let asked = p.anchor("", &["Bank::BankTransactions"]);
     assert_eq!(report(&asked), ["Not anchored: BankTransactions (a namespace; pass BankTransactions to anchor one of its files)"]);
-    let one = p.anchor("", &["BankTransactions@app/forms/bank_transactions/import.rb"]);
-    assert_eq!(anchored(&one), [("BankTransactions".into(), "app/forms/bank_transactions/import.rb".into(), false)]);
+    p.write("app/forms/bank_transactions/import.rb", &imports.replace("rows", "lines"));
+    let edited = p.anchor("Deposits live under `BankTransactions`", &[]);
+    assert!(report(&edited).is_empty(), "a namespace file changed in the session: {:?}", report(&edited));
 }
 
 #[test]

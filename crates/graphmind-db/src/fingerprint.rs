@@ -51,6 +51,8 @@ pub struct FileDefinition {
     pub hash: String,
     /// A constant or enum variant ([`graphmind_core::SymbolKind::is_value`]).
     pub value: bool,
+    /// A Ruby module: a project reopens it in every file of its namespace.
+    pub namespace: bool,
 }
 
 /// The definitions in `text`, the content of the file at `path` in `language`, each body cut the
@@ -68,6 +70,7 @@ pub fn file_definitions(path: &str, text: &str, language: &str) -> Result<Vec<Fi
             name: s.name.clone(),
             hash: fingerprint(&symbol_body(&lines, s.line_start, s.line_end)),
             value: s.kind.is_value(),
+            namespace: s.kind == graphmind_core::SymbolKind::Interface && language == "ruby",
         })
         .collect())
 }
@@ -97,8 +100,8 @@ pub struct Site {
     pub language: String,
     /// A constant or enum variant.
     pub value: bool,
-    /// A Ruby module, which a project reopens in every file of its namespace.
-    pub module: bool,
+    /// A Ruby module: a project reopens it in every file of its namespace.
+    pub namespace: bool,
 }
 
 /// One definition of a name in the graph. `hash` is the fingerprint of its stored body, or
@@ -135,10 +138,10 @@ impl GraphQueries<'_> {
     pub fn definition_sites(&self, name: &str) -> rusqlite::Result<Vec<Site>> {
         let mut stmt = self.db.prepare(
             "SELECT DISTINCT s.file, s.line_start, COALESCE(f.language, ''), s.kind IN ('Constant', 'Variant'),
-                    s.kind = 'Interface' AND f.language = 'ruby' FROM symbols s
+                    s.kind = 'Interface' AND COALESCE(f.language, '') = 'ruby' FROM symbols s
              JOIN files f ON f.path = s.file WHERE s.name = ?1 ORDER BY s.file, s.line_start",
         )?;
-        let rows = stmt.query_map([name], |r| Ok(Site { file: r.get(0)?, line: r.get(1)?, language: r.get(2)?, value: r.get(3)?, module: r.get(4)? }))?;
+        let rows = stmt.query_map([name], |r| Ok(Site { file: r.get(0)?, line: r.get(1)?, language: r.get(2)?, value: r.get(3)?, namespace: r.get(4)? }))?;
         rows.collect()
     }
 
