@@ -321,8 +321,17 @@ fn resolve(checkout: &Checkout, c: &Candidate, cited: &[String]) -> Result<Ancho
     // file renamed or deleted since the build.
     let stale = |file: &str| scan.is_some_and(|s| s.file(file).is_some()) || !checkout.root.join(file).is_file();
     let has_symbol = |q: &str, file: &str| graph.as_ref().is_some_and(|g| g.has_symbol(q, file).unwrap_or(false));
-    let from_graph: Vec<&Site> =
-        sites.iter().filter(|s| !stale(&s.file) && qualifies(&s.file, q, |q| has_symbol(q, &s.file))).collect();
+    let qualified = sites.iter().filter(|s| !stale(&s.file) && qualifies(&s.file, q, |q| has_symbol(q, &s.file))).collect();
+    let mut from_graph: Vec<&Site> = code_first(qualified, |s| s.value);
+    // A file the fact cites picks among several definitions.
+    if from_graph.len() > 1 {
+        let files: Vec<String> =
+            graph.iter().flat_map(|g| cited.iter().flat_map(|c| g.indexed_files_named(c).unwrap_or_default())).collect();
+        let in_cited: Vec<&Site> = from_graph.iter().copied().filter(|s| files.contains(&s.file)).collect();
+        if in_cited.len() == 1 {
+            from_graph = in_cited;
+        }
+    }
     let from_scan: Vec<(&ScannedFile, Vec<&str>)> = scan
         .map(|sc| {
             sc.files
@@ -360,7 +369,7 @@ fn qualifies(file: &str, q: Option<&str>, defines: impl Fn(&str) -> bool) -> boo
 /// The graph's definitions of `name` outside tests and documentation.
 fn graph_sites(graph: &GraphQueries, name: &str) -> Result<Vec<Site>, Skip> {
     let sites = graph.definition_sites(name).map_err(|e| Skip::Failed(format!("graph query failed: {e}")))?;
-    Ok(code_first(sites.into_iter().filter(|s| anchorable(&s.file, &s.language)).collect(), |s| s.value))
+    Ok(sites.into_iter().filter(|s| anchorable(&s.file, &s.language)).collect())
 }
 
 /// `defs` without its constants and enum variants, unless they are all it holds: `Request` is the

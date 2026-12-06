@@ -19,62 +19,30 @@ pub fn extract_imports(root: Node, source: &str, file_path: &str) -> Vec<Resolve
 }
 
 fn collect_symbols(node: Node, source: &str, symbols: &mut Vec<Symbol>) {
-    match node.kind() {
-        "method" => {
-            if let Some(name_node) = node.child_by_field_name("name") {
-                let name = node_text(name_node, source);
-                let sig = build_ruby_signature(node, source);
-                symbols.push(Symbol {
-                    name,
-                    kind: SymbolKind::Function,
-                    line_start: node.start_position().row as u32 + 1,
-                    line_end: node.end_position().row as u32 + 1,
-                    signature: Some(sig),
-                    doc: extract_ruby_comment(node, source),
-                });
-            }
-        }
+    let name = |field: &str| node.child_by_field_name(field).map(|n| node_text(n, source));
+    let found = match node.kind() {
+        "method" => name("name").map(|n| (n, SymbolKind::Function, Some(build_ruby_signature(node, source)))),
         "singleton_method" => {
-            if let Some(name_node) = node.child_by_field_name("name") {
-                let name = format!("self.{}", node_text(name_node, source));
-                let sig = build_ruby_signature(node, source);
-                symbols.push(Symbol {
-                    name,
-                    kind: SymbolKind::Function,
-                    line_start: node.start_position().row as u32 + 1,
-                    line_end: node.end_position().row as u32 + 1,
-                    signature: Some(sig),
-                    doc: extract_ruby_comment(node, source),
-                });
-            }
+            name("name").map(|n| (format!("self.{n}"), SymbolKind::Function, Some(build_ruby_signature(node, source))))
         }
-        "class" => {
-            if let Some(name_node) = node.child_by_field_name("name") {
-                let name = node_text(name_node, source);
-                symbols.push(Symbol {
-                    name,
-                    kind: SymbolKind::Class,
-                    line_start: node.start_position().row as u32 + 1,
-                    line_end: node.end_position().row as u32 + 1,
-                    signature: superclass_signature(node, source),
-                    doc: extract_ruby_comment(node, source),
-                });
-            }
-        }
-        "module" => {
-            if let Some(name_node) = node.child_by_field_name("name") {
-                let name = node_text(name_node, source);
-                symbols.push(Symbol {
-                    name,
-                    kind: SymbolKind::Interface,
-                    line_start: node.start_position().row as u32 + 1,
-                    line_end: node.end_position().row as u32 + 1,
-                    signature: None,
-                    doc: extract_ruby_comment(node, source),
-                });
-            }
-        }
-        _ => {}
+        "class" => name("name").map(|n| (n, SymbolKind::Class, superclass_signature(node, source))),
+        "module" => name("name").map(|n| (n, SymbolKind::Interface, None)),
+        // `TAG = ...` in a class, a module, a block or the file: Ruby forbids it inside a method.
+        "assignment" => node
+            .child_by_field_name("left")
+            .filter(|l| l.kind() == "constant")
+            .map(|l| (node_text(l, source), SymbolKind::Constant, None)),
+        _ => None,
+    };
+    if let Some((name, kind, signature)) = found {
+        symbols.push(Symbol {
+            name,
+            kind,
+            line_start: node.start_position().row as u32 + 1,
+            line_end: end_row(node) as u32 + 1,
+            signature,
+            doc: extract_ruby_comment(node, source),
+        });
     }
 
     for i in 0..node.named_child_count() {
@@ -164,8 +132,17 @@ fn superclass_signature(node: Node, source: &str) -> Option<String> {
         .map(|s| format!("< {}", node_text(s, source)))
 }
 
+/// The last row of `node`, past the body of a heredoc it opens (`SQL = <<~SQL`), which tree-sitter
+/// places after the statement.
+fn end_row(node: Node) -> usize {
+    match node.next_named_sibling().filter(|n| n.kind() == "heredoc_body") {
+        Some(body) => body.end_position().row,
+        None => node.end_position().row,
+    }
+}
+
 fn extract_ruby_comment(node: Node, source: &str) -> Option<String> {
-    let prev = node.prev_sibling()?;
+    let prev = node.prev_sibling().or_else(|| first_statement_comment(node))?;
     if prev.kind() == "comment" {
         let text = node_text(prev, source);
         if text.starts_with('#') {
@@ -173,6 +150,14 @@ fn extract_ruby_comment(node: Node, source: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// The comment above the first statement of a body (class, module, block), which tree-sitter places
+/// before the body; none for one ending the line that opens it (`class Wallet # rubocop:disable ...`).
+fn first_statement_comment(node: Node) -> Option<Node> {
+    let body = node.parent().filter(|p| p.kind() == "body_statement")?;
+    let comment = body.prev_sibling()?;
+    (comment.start_position().row != body.parent()?.start_position().row).then_some(comment)
 }
 
 fn node_text(node: Node, source: &str) -> String {

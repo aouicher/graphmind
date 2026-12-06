@@ -151,10 +151,10 @@ symbol_names() (
 
 # Where graphmind knows NAME, run from DIR: "Name (kind) in file:line", up to 2 lines. Nothing
 # when the folder isn't a registered project, its graph isn't built or the name isn't in it.
-# An enum variant does not count: graphmind sees few of its uses (match arms, other files), grep does.
+# A constant or an enum variant does not count: graphmind sees few of their uses (references, match arms), grep does.
 lookup() {
   (cd "$2" 2>/dev/null && NO_COLOR=1 graphmind query "$1" --limit 0 2>/dev/null) \
-    | tr -d '\033' | sed -E 's/\[[0-9;]+m//g' | grep -E '^>> ' | grep -v ' \[Variant\] in ' | head -2 \
+    | tr -d '\033' | sed -E 's/\[[0-9;]+m//g' | grep -E '^>> ' | grep -vE ' \[(Constant|Variant)\] in ' | head -2 \
     | sed -E 's/^>> ([^ ]+) \[([^]]*)\] in (.*)$/`\1` (\2) in \3/'
 }
 

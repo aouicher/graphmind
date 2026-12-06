@@ -5,6 +5,19 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ## [Unreleased]
 
+### Added
+- Ruby constants (`TAG_TILVEST = ...`, `Point = Struct.new(...)`, a heredoc to its end) are symbols of kind `Constant`, and a memory fact naming one (`Customer::TAG_TILVEST`) is anchored on its definition instead of being listed as citing code not found.
+
+### Changed
+- The search hook leaves a grep for a constant to grep, as it does for an enum variant: the graph holds its definition, not its uses.
+- A memory fact naming a symbol defined in several files is anchored on the one in a file the fact cites (`STATUSES` in `app/models/customer.rb`), and a qualified name (`Payments::NotFound`) finds a constant even when a class elsewhere has the same name.
+
+### Fixed
+- Ruby: a comment above the first method or constant of a class or module is now its doc (it was dropped).
+
+### Upgrading
+- Run `graphmind build --reset --all` once so existing projects index Ruby constants.
+
 ## [0.3.23] - 2026-12-05
 
 ### Added

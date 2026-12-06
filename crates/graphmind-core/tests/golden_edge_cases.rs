@@ -381,6 +381,56 @@ impl Skip {
     assert_eq!((sym("Failed").line_start, sym("Failed").line_end), (9, 9));
 }
 
+#[test]
+fn ruby_constants_are_symbols() {
+    let source = r#"
+class Customer < ApplicationRecord
+  # Partner tag.
+  TAG_TILVEST = 'tilvest'.freeze
+  STATUSES = %w[
+    active
+    closed
+  ].freeze
+  Point = Struct.new(:x, :y)
+  REPORT_SQL = <<~SQL.freeze
+    SELECT 1
+  SQL
+
+  def tag
+    local = TAG_TILVEST
+  end
+end
+"#;
+    let parsed = parse_single("customer.rb", source, "ruby").unwrap();
+    let constants: Vec<(&str, u32, u32)> = parsed
+        .symbols
+        .iter()
+        .filter(|s| s.kind == SymbolKind::Constant)
+        .map(|s| (s.name.as_str(), s.line_start, s.line_end))
+        .collect();
+    assert_eq!(constants, [("TAG_TILVEST", 4, 4), ("STATUSES", 5, 8), ("Point", 9, 9), ("REPORT_SQL", 10, 12)]);
+    let doc = |name: &str| parsed.symbols.iter().find(|s| s.name == name).unwrap().doc.clone();
+    assert_eq!(doc("TAG_TILVEST").as_deref(), Some("# Partner tag."));
+}
+
+#[test]
+fn ruby_comment_above_the_first_statement_of_a_class_is_its_doc() {
+    let source = r#"
+class Customer
+  # Display name.
+  def name; end
+end
+
+class Wallet # rubocop:disable Metrics/ClassLength
+  def address; end
+end
+"#;
+    let parsed = parse_single("models.rb", source, "ruby").unwrap();
+    let doc = |name: &str| parsed.symbols.iter().find(|s| s.name == name).unwrap().doc.clone();
+    assert_eq!(doc("name").as_deref(), Some("# Display name."));
+    assert_eq!(doc("address"), None);
+}
+
 // ══════════════════════════════════════════════════════════════════
 // FTS query conversion (unit-level)
 // ══════════════════════════════════════════════════════════════════
