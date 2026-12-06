@@ -97,6 +97,8 @@ pub struct Site {
     pub language: String,
     /// A constant or enum variant.
     pub value: bool,
+    /// A Ruby module, which a project reopens in every file of its namespace.
+    pub module: bool,
 }
 
 /// One definition of a name in the graph. `hash` is the fingerprint of its stored body, or
@@ -132,10 +134,11 @@ impl GraphQueries<'_> {
     /// definition can be stored under two kinds.
     pub fn definition_sites(&self, name: &str) -> rusqlite::Result<Vec<Site>> {
         let mut stmt = self.db.prepare(
-            "SELECT DISTINCT s.file, s.line_start, COALESCE(f.language, ''), s.kind IN ('Constant', 'Variant') FROM symbols s
+            "SELECT DISTINCT s.file, s.line_start, COALESCE(f.language, ''), s.kind IN ('Constant', 'Variant'),
+                    s.kind = 'Interface' AND f.language = 'ruby' FROM symbols s
              JOIN files f ON f.path = s.file WHERE s.name = ?1 ORDER BY s.file, s.line_start",
         )?;
-        let rows = stmt.query_map([name], |r| Ok(Site { file: r.get(0)?, line: r.get(1)?, language: r.get(2)?, value: r.get(3)? }))?;
+        let rows = stmt.query_map([name], |r| Ok(Site { file: r.get(0)?, line: r.get(1)?, language: r.get(2)?, value: r.get(3)?, module: r.get(4)? }))?;
         rows.collect()
     }
 
