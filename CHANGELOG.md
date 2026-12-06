@@ -13,7 +13,7 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 - A memory fact naming a symbol defined in several files is anchored on the one in a file the fact cites (`STATUSES` in `app/models/customer.rb`), and a qualified name (`Payments::NotFound`) finds a constant even when a class elsewhere has the same name.
 
 ### Fixed
-- Memory anchors: a Ruby module reopened in several files (`BankTransactions`, a namespace) is no longer reported as "N definitions" when a fact names it; naming it with `--anchor` still says why it is not anchored.
+- Memory anchors: a Ruby module reopened in several files (`BankTransactions`, a namespace) is no longer reported as "N definitions" when a fact names it, also while one of its files is being edited; naming it with `--anchor` still says why it is not anchored.
 - Ruby: a comment above the first method or constant of a class or module is now its doc (it was dropped).
 
 ### Upgrading
