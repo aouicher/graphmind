@@ -13,7 +13,7 @@ export PATH="$HOME/.graphmind/bin:$HOME/.local/bin:/usr/local/bin:$PATH"
 graphmind build 2>/dev/null &
 "#;
 
-const PRE_PUSH_HOOK: &str = "#!/bin/sh\n# graphmind: diff-impact\nexport PATH=\"$HOME/.graphmind/bin:$HOME/.local/bin:/usr/local/bin:$PATH\"\necho \"\"\necho \"  graphmind diff-impact:\"\ngraphmind diff-impact 2>/dev/null\necho \"\"\n";
+const PRE_PUSH_HOOK: &str = "#!/bin/sh\n# graphmind: diff-impact\nexport PATH=\"$HOME/.graphmind/bin:$HOME/.local/bin:/usr/local/bin:$PATH\"\necho \"\"\necho \"  graphmind diff-impact:\"\ngraphmind diff-impact 2>/dev/null || true\necho \"\"\n";
 
 // After `git pull` / `git merge`: files changed without a commit of ours.
 const POST_MERGE_HOOK: &str = r#"#!/bin/sh
@@ -30,6 +30,28 @@ export PATH="$HOME/.graphmind/bin:$HOME/.local/bin:/usr/local/bin:$PATH"
 
 graphmind build 2>/dev/null &
 "#;
+
+/// The pre-push line graphmind installed before it learned never to fail a push: husky runs hooks
+/// with `sh -e`, so a failing `diff-impact` (a checkout graphmind doesn't know) blocked the push.
+const OLD_PRE_PUSH_LINE: &str = "graphmind diff-impact 2>/dev/null";
+const PRE_PUSH_LINE: &str = "graphmind diff-impact 2>/dev/null || true";
+
+/// `existing` with the old pre-push line made non-blocking, or `None` when it has no such line.
+/// Only that line changes, so a hook that also holds someone's own lines keeps them.
+fn upgrade_pre_push(existing: &str) -> Option<String> {
+    if !existing.lines().any(|l| l.trim_end() == OLD_PRE_PUSH_LINE) {
+        return None;
+    }
+    let mut out: String = existing
+        .lines()
+        .map(|l| if l.trim_end() == OLD_PRE_PUSH_LINE { PRE_PUSH_LINE } else { l })
+        .collect::<Vec<_>>()
+        .join("\n");
+    if existing.ends_with('\n') {
+        out.push('\n');
+    }
+    Some(out)
+}
 
 /// The hook scripts graphmind installs, in install order.
 const HOOKS: [(&str, &str); 5] = [
@@ -130,6 +152,10 @@ fn install_hook(hooks_dir: &Path, name: &str, content: &str) -> HookWrite {
     let (new_content, previous) = match fs::read_to_string(&hook_path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (content.to_string(), None),
         Err(e) => return left_unchanged(format!("can't read {} ({e}); left unchanged", hook_path.display())),
+        Ok(existing) if existing.contains("graphmind") && upgrade_pre_push(&existing).is_some() => {
+            let upgraded = upgrade_pre_push(&existing).unwrap_or_default();
+            (upgraded, Some(true))
+        }
         Ok(existing) if existing.contains("graphmind") => {
             let is_outdated = existing.contains("memory add \"[commit]")
                 || existing.contains("memory add '[commit]");
@@ -194,7 +220,8 @@ pub fn refresh_installed() -> HooksRefresh {
         }
         let mut added = false;
         for (name, content) in HOOKS {
-            if ours(name) {
+            let needs_upgrade = fs::read_to_string(dir.join(name)).is_ok_and(|b| upgrade_pre_push(&b).is_some());
+            if ours(name) && !needs_upgrade {
                 continue;
             }
             match install_hook(&dir, name, content) {
