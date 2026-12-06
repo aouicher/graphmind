@@ -115,6 +115,15 @@ fn a_rust_constant_or_enum_variant_is_anchored_on_its_definition() {
 }
 
 #[test]
+fn a_ruby_constant_is_anchored_on_its_definition() {
+    let src = "class Customer\n  TAG_TILVEST = 'tilvest'.freeze\n\n  def tilvest?\n    tags.include?(TAG_TILVEST)\n  end\nend\n";
+    let p = Project::new(&[("app/models/customer.rb", src)], true);
+    let a = p.anchor("Only `Customer::TAG_TILVEST` names Tilvest", &[]);
+    assert_eq!(anchored(&a), [("TAG_TILVEST".into(), "app/models/customer.rb".into(), false)]);
+    assert!(a.missing().is_empty(), "{:?}", report(&a));
+}
+
+#[test]
 fn a_struct_wins_over_the_variant_of_the_same_name_next_to_it() {
     let src = "pub struct Request;\n\npub enum Message {\n    Request(Request),\n}\n";
     let p = Project::new(&[("src/message.rs", src)], true);

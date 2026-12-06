@@ -5,6 +5,15 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ## [Unreleased]
 
+### Added
+- Ruby constants (`TAG_TILVEST = ...`, `Point = Struct.new(...)`) are symbols of kind `Constant`, and a memory fact naming one (`Customer::TAG_TILVEST`) is anchored on its definition instead of being listed as citing code not found.
+
+### Fixed
+- Ruby: a comment above the first method or constant of a class or module is now its doc (it was dropped).
+
+### Upgrading
+- Run `graphmind build --reset --all` once so existing projects index Ruby constants.
+
 ## [0.3.23] - 2026-12-05
 
 ### Added

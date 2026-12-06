@@ -74,6 +74,19 @@ fn collect_symbols(node: Node, source: &str, symbols: &mut Vec<Symbol>) {
                 });
             }
         }
+        // `TAG = ...`: Ruby forbids assigning a constant inside a method, so these sit in a class, a module or the file.
+        "assignment" => {
+            if let Some(left) = node.child_by_field_name("left").filter(|l| l.kind() == "constant") {
+                symbols.push(Symbol {
+                    name: node_text(left, source),
+                    kind: SymbolKind::Constant,
+                    line_start: node.start_position().row as u32 + 1,
+                    line_end: node.end_position().row as u32 + 1,
+                    signature: None,
+                    doc: extract_ruby_comment(node, source),
+                });
+            }
+        }
         _ => {}
     }
 
@@ -165,7 +178,19 @@ fn superclass_signature(node: Node, source: &str) -> Option<String> {
 }
 
 fn extract_ruby_comment(node: Node, source: &str) -> Option<String> {
-    let prev = node.prev_sibling()?;
+    let prev = match node.prev_sibling() {
+        Some(prev) => prev,
+        // A comment above the first statement of a class or module sits before its body, not inside it; one
+        // ending the `class` line (`# rubocop:disable ...`) is about the class.
+        None => {
+            let body = node.parent().filter(|p| p.kind() == "body_statement")?;
+            let comment = body.prev_sibling()?;
+            if comment.start_position().row == body.parent()?.start_position().row {
+                return None;
+            }
+            comment
+        }
+    };
     if prev.kind() == "comment" {
         let text = node_text(prev, source);
         if text.starts_with('#') {

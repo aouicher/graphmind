@@ -381,6 +381,54 @@ impl Skip {
     assert_eq!((sym("Failed").line_start, sym("Failed").line_end), (9, 9));
 }
 
+#[test]
+fn ruby_constants_are_symbols() {
+    let source = r#"
+class Customer < ApplicationRecord
+  # Partner tag.
+  TAG_TILVEST = 'tilvest'.freeze
+  STATUSES = %w[
+    active
+    closed
+  ].freeze
+  Point = Struct.new(:x, :y)
+
+  def tag
+    local = TAG_TILVEST
+    @tag ||= local
+  end
+end
+"#;
+    let parsed = parse_single("customer.rb", source, "ruby").unwrap();
+    let sym = |name: &str| parsed.symbols.iter().find(|s| s.name == name).unwrap_or_else(|| panic!("{name}"));
+    for name in ["TAG_TILVEST", "STATUSES", "Point"] {
+        assert_eq!(sym(name).kind, SymbolKind::Constant, "{name}");
+    }
+    assert_eq!((sym("STATUSES").line_start, sym("STATUSES").line_end), (5, 8));
+    let doc = sym("TAG_TILVEST").doc.clone();
+    assert!(doc.as_deref().is_some_and(|d| d.contains("Partner tag.")), "{doc:?}");
+    let names: Vec<&str> = parsed.symbols.iter().map(|s| s.name.as_str()).collect();
+    assert!(!names.contains(&"local") && !names.contains(&"@tag"), "{names:?}");
+}
+
+#[test]
+fn ruby_comment_above_the_first_statement_of_a_class_is_its_doc() {
+    let source = r#"
+class Customer
+  # Display name.
+  def name; end
+end
+
+class Wallet # rubocop:disable Metrics/ClassLength
+  def address; end
+end
+"#;
+    let parsed = parse_single("models.rb", source, "ruby").unwrap();
+    let doc = |name: &str| parsed.symbols.iter().find(|s| s.name == name).unwrap().doc.clone();
+    assert_eq!(doc("name").as_deref(), Some("# Display name."));
+    assert_eq!(doc("address"), None);
+}
+
 // ══════════════════════════════════════════════════════════════════
 // FTS query conversion (unit-level)
 // ══════════════════════════════════════════════════════════════════

@@ -639,10 +639,14 @@ impl GraphBuilder {
 
                     let target_id = resolved_file.as_deref().and_then(|rf| self.symbol_in_file(clean_spec, rf)).or_else(|| {
                         // An unresolved import (`std::fs::{File}`) never lands on an enum variant;
-                        // constants stay, as `use crate::..::LIMIT` often resolves only by name.
+                        // constants stay, as `use crate::..::LIMIT` often resolves only by name, but
+                        // only in the importer's language (`import { Check }` is no Ruby `Check = ...`).
                         self.db.query_row(
-                            "SELECT id FROM symbols WHERE name = ?1 AND kind != 'Variant' ORDER BY kind = 'Constant', id",
-                            params![clean_spec],
+                            "SELECT s.id FROM symbols s JOIN files f ON f.path = s.file
+                             WHERE s.name = ?1 AND s.kind != 'Variant'
+                               AND (s.kind != 'Constant' OR f.language = (SELECT language FROM files WHERE path = ?2))
+                             ORDER BY s.kind = 'Constant', s.id",
+                            params![clean_spec, rel_path],
                             |r| r.get(0),
                         ).ok()
                     });
