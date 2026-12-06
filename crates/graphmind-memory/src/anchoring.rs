@@ -103,6 +103,8 @@ impl Checkout {
 pub enum Skip {
     /// Several definitions and nothing to choose among them.
     Ambiguous(usize),
+    /// Defined in several files as a namespace: nothing to check a fact against.
+    Namespace,
     /// Neither in the graph nor in the changed files, and no cited file names it.
     NotASymbol,
     /// Defined, but not under the qualifier written (`client.fetch_all` for `Api::fetch_all`).
@@ -152,6 +154,7 @@ impl Anchoring {
             let pass = hint(&s.name);
             let why = match &s.why {
                 Skip::Ambiguous(n) => format!("{n} definitions; pass {pass}"),
+                Skip::Namespace => format!("a namespace; pass {pass} to anchor one of its files"),
                 Skip::NotASymbol => format!("not a symbol; pass {pass}"),
                 Skip::OtherQualifier => format!("defined, but not under that qualifier; pass {pass}"),
                 Skip::NoGit => format!("no git checkout for the working-tree scan; pass {pass} explicitly"),
@@ -192,8 +195,8 @@ pub fn anchor_fact(content: &str, explicit: &[String], checkout: &Checkout) -> A
                     out.anchors.push(anchor);
                 }
             }
-            // One report line per name.
-            Err(why) if c.strong && !out.skipped.iter().any(|s| s.name == c.name) => {
+            // One line per name; a namespace only when passed by name, as prose mentions it everywhere.
+            Err(why) if c.strong && (why != Skip::Namespace || c.explicit) && !out.skipped.iter().any(|s| s.name == c.name) => {
                 out.skipped.push(Skipped { name: c.name, why })
             }
             Err(_) => {}
@@ -211,6 +214,8 @@ struct Candidate {
     qualifier: Option<String>,
     file: Option<String>,
     strong: bool,
+    /// Passed in the anchors argument.
+    explicit: bool,
 }
 
 /// The candidates of a fact, in order and without repeats, and the file paths it cites. A plain
@@ -220,7 +225,7 @@ fn candidates(content: &str, explicit: &[String]) -> (Vec<Candidate>, Vec<String
     let mut cited = Vec::new();
     for spec in explicit {
         let (name, file) = spec.split_once('@').map_or((spec.as_str(), None), |(n, f)| (n, Some(f.to_string())));
-        found.extend(code_name(name, true, file));
+        found.extend(code_name(name, true, file).map(|c| Candidate { explicit: true, ..c }));
     }
     // The text's candidates; explicit ones are kept whatever their name.
     let mut written = Vec::new();
@@ -249,7 +254,10 @@ fn candidates(content: &str, explicit: &[String]) -> (Vec<Candidate>, Vec<String
     let mut unique: Vec<Candidate> = Vec::new();
     for c in found {
         match unique.iter_mut().find(|u| (&u.name, &u.qualifier, &u.file) == (&c.name, &c.qualifier, &c.file)) {
-            Some(u) => u.strong |= c.strong,
+            Some(u) => {
+                u.strong |= c.strong;
+                u.explicit |= c.explicit;
+            }
             None => unique.push(c),
         }
     }
@@ -286,7 +294,7 @@ fn code_name(raw: &str, strong: bool, file: Option<String>) -> Option<Candidate>
         .map(|i| segments[i])
         .filter(|q| !PLAIN_QUALIFIERS.contains(q))
         .map(String::from);
-    Some(Candidate { name, qualifier, file, strong })
+    Some(Candidate { name, qualifier, file, strong, explicit: false })
 }
 
 fn is_identifier(s: &str) -> bool {
@@ -350,6 +358,12 @@ fn resolve(checkout: &Checkout, c: &Candidate, cited: &[String]) -> Result<Ancho
             Some(sc) if sc.capped => Err(Skip::ScanCapped),
             _ => Ok(symbol_anchor(&c.name, &file.path, hashes[0])),
         },
+        _ if total > 1
+            && from_graph.iter().all(|s| s.namespace)
+            && from_scan.iter().all(|(f, _)| f.defs.iter().all(|d| d.name != c.name || d.namespace)) =>
+        {
+            Err(Skip::Namespace)
+        }
         _ if total > 1 => Err(Skip::Ambiguous(total)),
         _ if !sites.is_empty() => Err(Skip::OtherQualifier),
         _ => cited_lines(checkout, &c.name, cited).ok_or(match scan {
@@ -566,7 +580,7 @@ mod tests {
     #[test]
     fn explicit_anchors_come_first_with_their_file() {
         let (found, _) = candidates("`b`", &["LIMIT@src/f.rs".into(), "b".into()]);
-        assert_eq!(found[0], Candidate { name: "LIMIT".into(), qualifier: None, file: Some("src/f.rs".into()), strong: true });
+        assert_eq!(found[0], Candidate { name: "LIMIT".into(), qualifier: None, file: Some("src/f.rs".into()), strong: true, explicit: true });
         assert_eq!(found.len(), 2, "`b` repeats the explicit b");
     }
 

@@ -92,7 +92,7 @@ fn why_not(skip: Skip) -> String {
         Skip::NotInFile(file) => format!("not found in {file}; rewrite the fact"),
         Skip::NotIndexed(file) => format!("{file} is not readable in this checkout"),
         Skip::Failed(e) => e,
-        Skip::Ambiguous(_) | Skip::NotASymbol | Skip::OtherQualifier | Skip::NoGit | Skip::ScanCapped | Skip::TooMany => "cannot be checked".into(),
+        Skip::Ambiguous(_) | Skip::Namespace | Skip::NotASymbol | Skip::OtherQualifier | Skip::NoGit | Skip::ScanCapped | Skip::TooMany => "cannot be checked".into(),
     }
 }
 
