@@ -103,6 +103,9 @@ impl Checkout {
 pub enum Skip {
     /// Several definitions and nothing to choose among them.
     Ambiguous(usize),
+    /// A Ruby module defined in several files: a namespace (`BankTransactions::...`), not code a fact
+    /// can be checked against.
+    Namespace,
     /// Neither in the graph nor in the changed files, and no cited file names it.
     NotASymbol,
     /// Defined, but not under the qualifier written (`client.fetch_all` for `Api::fetch_all`).
@@ -152,6 +155,7 @@ impl Anchoring {
             let pass = hint(&s.name);
             let why = match &s.why {
                 Skip::Ambiguous(n) => format!("{n} definitions; pass {pass}"),
+                Skip::Namespace => format!("a namespace; pass {pass} to anchor one of its files"),
                 Skip::NotASymbol => format!("not a symbol; pass {pass}"),
                 Skip::OtherQualifier => format!("defined, but not under that qualifier; pass {pass}"),
                 Skip::NoGit => format!("no git checkout for the working-tree scan; pass {pass} explicitly"),
@@ -193,7 +197,12 @@ pub fn anchor_fact(content: &str, explicit: &[String], checkout: &Checkout) -> A
                 }
             }
             // One report line per name.
-            Err(why) if c.strong && !out.skipped.iter().any(|s| s.name == c.name) => {
+            // A namespace is reported only when asked for by name.
+            Err(why)
+                if c.strong
+                    && (why != Skip::Namespace || explicit.contains(&c.name))
+                    && !out.skipped.iter().any(|s| s.name == c.name) =>
+            {
                 out.skipped.push(Skipped { name: c.name, why })
             }
             Err(_) => {}
@@ -350,6 +359,7 @@ fn resolve(checkout: &Checkout, c: &Candidate, cited: &[String]) -> Result<Ancho
             Some(sc) if sc.capped => Err(Skip::ScanCapped),
             _ => Ok(symbol_anchor(&c.name, &file.path, hashes[0])),
         },
+        _ if from_scan.is_empty() && from_graph.iter().all(|s| s.module) && total > 1 => Err(Skip::Namespace),
         _ if total > 1 => Err(Skip::Ambiguous(total)),
         _ if !sites.is_empty() => Err(Skip::OtherQualifier),
         _ => cited_lines(checkout, &c.name, cited).ok_or(match scan {

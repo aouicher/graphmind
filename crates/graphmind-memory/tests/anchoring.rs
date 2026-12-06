@@ -49,6 +49,25 @@ fn a_unique_symbol_is_anchored_and_recalls_ok() {
 }
 
 #[test]
+fn a_ruby_module_reopened_in_several_files_is_a_namespace_and_left_out_quietly() {
+    let deposits = "module BankTransactions\n  class Deposit\n    def amount; end\n  end\nend\n";
+    let imports = "module BankTransactions\n  class Import\n    def rows; end\n  end\nend\n";
+    let client = "module Dfns\n  def self.call; end\nend\n";
+    let p = Project::new(
+        &[("app/models/bank_transactions/deposit.rb", deposits), ("app/forms/bank_transactions/import.rb", imports), ("app/lib/dfns.rb", client)],
+        true,
+    );
+    let a = p.anchor("Deposits live under `BankTransactions`; `Dfns` wraps the custody API", &[]);
+    assert_eq!(anchored(&a), [("Dfns".into(), "app/lib/dfns.rb".into(), false)], "a module defined once still anchors");
+    assert_eq!(report(&a), ["Anchored: Dfns (app/lib/dfns.rb)"]);
+    assert!(a.missing().is_empty());
+    let asked = p.anchor("", &["BankTransactions"]);
+    assert_eq!(report(&asked), ["Not anchored: BankTransactions (a namespace; pass BankTransactions to anchor one of its files)"]);
+    let one = p.anchor("", &["BankTransactions@app/forms/bank_transactions/import.rb"]);
+    assert_eq!(anchored(&one), [("BankTransactions".into(), "app/forms/bank_transactions/import.rb".into(), false)]);
+}
+
+#[test]
 fn a_fact_saved_before_the_commit_is_pending_then_ok() {
     let p = Project::new(&[("src/store.rs", STORE)], true);
     p.write("src/store.rs", &STORE.replace("n + 1", "n + 2"));
