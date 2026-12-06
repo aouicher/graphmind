@@ -124,6 +124,24 @@ fn a_ruby_constant_is_anchored_on_its_definition() {
 }
 
 #[test]
+fn a_cited_file_picks_among_several_definitions() {
+    let customer = "class Customer\n  STATUSES = %w[active closed].freeze\nend\n";
+    let wallet = "class Wallet\n  STATUSES = %w[open].freeze\nend\n";
+    let p = Project::new(&[("app/models/customer.rb", customer), ("app/models/wallet.rb", wallet)], true);
+    let a = p.anchor("`STATUSES` in `app/models/customer.rb` must match the enum", &[]);
+    assert_eq!(anchored(&a), [("STATUSES".into(), "app/models/customer.rb".into(), false)]);
+}
+
+#[test]
+fn a_qualified_constant_is_anchored_even_when_a_class_elsewhere_has_its_name() {
+    let payments = "module Payments\n  NotFound = Class.new(StandardError)\nend\n";
+    let other = "class NotFound\n  def message; end\nend\n";
+    let p = Project::new(&[("app/lib/payments.rb", payments), ("app/lib/not_found.rb", other)], true);
+    let a = p.anchor("`Payments::NotFound` is rescued by the controller", &[]);
+    assert_eq!(anchored(&a), [("NotFound".into(), "app/lib/payments.rb".into(), false)]);
+}
+
+#[test]
 fn a_struct_wins_over_the_variant_of_the_same_name_next_to_it() {
     let src = "pub struct Request;\n\npub enum Message {\n    Request(Request),\n}\n";
     let p = Project::new(&[("src/message.rs", src)], true);

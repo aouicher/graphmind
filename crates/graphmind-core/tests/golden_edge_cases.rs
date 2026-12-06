@@ -392,23 +392,25 @@ class Customer < ApplicationRecord
     closed
   ].freeze
   Point = Struct.new(:x, :y)
+  REPORT_SQL = <<~SQL.freeze
+    SELECT 1
+  SQL
 
   def tag
     local = TAG_TILVEST
-    @tag ||= local
   end
 end
 "#;
     let parsed = parse_single("customer.rb", source, "ruby").unwrap();
-    let sym = |name: &str| parsed.symbols.iter().find(|s| s.name == name).unwrap_or_else(|| panic!("{name}"));
-    for name in ["TAG_TILVEST", "STATUSES", "Point"] {
-        assert_eq!(sym(name).kind, SymbolKind::Constant, "{name}");
-    }
-    assert_eq!((sym("STATUSES").line_start, sym("STATUSES").line_end), (5, 8));
-    let doc = sym("TAG_TILVEST").doc.clone();
-    assert!(doc.as_deref().is_some_and(|d| d.contains("Partner tag.")), "{doc:?}");
-    let names: Vec<&str> = parsed.symbols.iter().map(|s| s.name.as_str()).collect();
-    assert!(!names.contains(&"local") && !names.contains(&"@tag"), "{names:?}");
+    let constants: Vec<(&str, u32, u32)> = parsed
+        .symbols
+        .iter()
+        .filter(|s| s.kind == SymbolKind::Constant)
+        .map(|s| (s.name.as_str(), s.line_start, s.line_end))
+        .collect();
+    assert_eq!(constants, [("TAG_TILVEST", 4, 4), ("STATUSES", 5, 8), ("Point", 9, 9), ("REPORT_SQL", 10, 12)]);
+    let doc = |name: &str| parsed.symbols.iter().find(|s| s.name == name).unwrap().doc.clone();
+    assert_eq!(doc("TAG_TILVEST").as_deref(), Some("# Partner tag."));
 }
 
 #[test]

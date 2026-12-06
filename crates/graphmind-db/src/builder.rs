@@ -357,7 +357,7 @@ impl GraphBuilder {
         eprintln!("Found {} source files", files.len());
 
         // Pass 1: Parse all files, insert symbols
-        let mut pending_imports: Vec<(String, Vec<ParsedImport>)> = Vec::new();
+        let mut pending_imports: Vec<(String, String, Vec<ParsedImport>)> = Vec::new();
         let mut pending_calls: Vec<(String, Vec<ParsedCallSite>)> = Vec::new();
 
         let log_interval = (files.len() / 10).max(1);
@@ -528,6 +528,7 @@ impl GraphBuilder {
             if !parsed.imports.is_empty() {
                 pending_imports.push((
                     rel_path.clone(),
+                    file.language.clone(),
                     parsed.imports.iter().map(|imp| ParsedImport {
                         source: imp.source.clone(),
                         specifiers: imp.specifiers.clone(),
@@ -546,7 +547,7 @@ impl GraphBuilder {
 
         // Build import lookup: file -> (callee_name -> resolved_file)
         let mut import_map: std::collections::HashMap<String, std::collections::HashMap<String, String>> = std::collections::HashMap::new();
-        for (rel_path, imports) in &pending_imports {
+        for (rel_path, _, imports) in &pending_imports {
             let mut file_imports = std::collections::HashMap::new();
             for imp in imports {
                 if let Some(resolved) = self.resolve_import_path(&imp.source, rel_path) {
@@ -622,7 +623,7 @@ impl GraphBuilder {
             }
         }
 
-        for (rel_path, imports) in &pending_imports {
+        for (rel_path, language, imports) in &pending_imports {
             // Import edges start from the file's first symbol, a constant or variant only when
             // the file holds nothing else.
             let source_id: Option<i64> = self.db.query_row(
@@ -642,11 +643,10 @@ impl GraphBuilder {
                         // constants stay, as `use crate::..::LIMIT` often resolves only by name, but
                         // only in the importer's language (`import { Check }` is no Ruby `Check = ...`).
                         self.db.query_row(
-                            "SELECT s.id FROM symbols s JOIN files f ON f.path = s.file
-                             WHERE s.name = ?1 AND s.kind != 'Variant'
-                               AND (s.kind != 'Constant' OR f.language = (SELECT language FROM files WHERE path = ?2))
-                             ORDER BY s.kind = 'Constant', s.id",
-                            params![clean_spec, rel_path],
+                            "SELECT id FROM symbols s WHERE name = ?1 AND kind != 'Variant' AND (kind != 'Constant'
+                               OR EXISTS (SELECT 1 FROM files WHERE path = s.file AND language = ?2))
+                             ORDER BY kind = 'Constant', id",
+                            params![clean_spec, language],
                             |r| r.get(0),
                         ).ok()
                     });

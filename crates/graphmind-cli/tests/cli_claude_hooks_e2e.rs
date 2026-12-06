@@ -280,6 +280,32 @@ fn search_hook_routes_code_searches() {
 /// searches stays once per session. `nudge` in ~/.graphmind/search-hook-mode turns the refusal
 /// into a reminder.
 #[test]
+fn a_constant_is_left_to_grep() {
+    if std::process::Command::new("jq").arg("--version").output().is_err() {
+        return; // the hooks need jq
+    }
+    let env = CliTestEnv::new();
+    current_setup(&env);
+    // The hook ignores searches under /tmp, /private and /var, where temporary directories live.
+    let target = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+    let tmp = tempfile::Builder::new().prefix("hook-constants").tempdir_in(target).unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    std::fs::create_dir_all(dir.join("app")).unwrap();
+    let model = "class PartnerCustomer\n  TAG_TILVEST = 'tilvest'.freeze\n  PartnerCheck = Struct.new(:ok)\nend\n";
+    std::fs::write(dir.join("app/customer.rb"), model).unwrap();
+    env.run_ok(&["register", dir.to_str().unwrap(), "--slug", "constants"]);
+    env.run_ok(&["build", "constants"]);
+    env.run_ok(&["install", "hook-claude"]);
+    let grep = |pattern: &str| {
+        let input = json!({"tool_name": "Bash", "tool_input": {"command": format!("rg {pattern} app")}, "session_id": pattern});
+        outcome(&run_hook(&env, "graphmind-search.sh", &dir, &input))
+    };
+    assert_eq!(grep("PartnerCustomer"), Outcome::Deny, "the class is graphmind's");
+    assert_ne!(grep("PartnerCustomer::TAG_TILVEST"), Outcome::Deny);
+    assert_ne!(grep("PartnerCheck"), Outcome::Deny);
+}
+
+#[test]
 fn symbol_grep_is_refused_every_time_unless_nudge_mode() {
     if std::process::Command::new("jq").arg("--version").output().is_err() {
         return; // the hooks need jq

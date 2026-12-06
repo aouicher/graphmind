@@ -23,19 +23,39 @@ pub fn load() -> Result<usize, ()> {
 }
 "#;
 
-#[test]
-fn values_get_their_own_edges_and_steal_none() {
+/// Builds a project made of `files` and returns its graph, with the directory that holds it.
+fn build(files: &[(&str, &str)]) -> (tempfile::TempDir, rusqlite::Connection) {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("proj");
-    std::fs::create_dir_all(project.join("src")).unwrap();
-    std::fs::write(project.join("src/status.rs"), STATUS).unwrap();
-    std::fs::write(project.join("src/api.rs"), API).unwrap();
+    for (path, text) in files {
+        let path = project.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
     let db = dir.path().join("graph.db");
     let cache = dir.path().join("cache");
     let mut builder = GraphBuilder::new(db.to_str().unwrap(), cache.to_str().unwrap());
     builder.build(project.to_str().unwrap(), &BuildOptions { full: true, ..Default::default() });
-
     let conn = rusqlite::Connection::open(&db).unwrap();
+    (dir, conn)
+}
+
+/// Every edge as `file: from kind to`.
+fn edges(conn: &rusqlite::Connection) -> Vec<String> {
+    conn.prepare(
+        "SELECT e.file || ': ' || f.name || ' ' || e.kind || ' ' || t.name FROM edges e
+         JOIN symbols f ON f.id = e.from_id JOIN symbols t ON t.id = e.to_id ORDER BY 1",
+    )
+    .unwrap()
+    .query_map([], |r| r.get(0))
+    .unwrap()
+    .map(Result::unwrap)
+    .collect()
+}
+
+#[test]
+fn values_get_their_own_edges_and_steal_none() {
+    let (_dir, conn) = build(&[("src/status.rs", STATUS), ("src/api.rs", API)]);
     let kinds: Vec<(String, String)> = conn
         .prepare("SELECT name, kind FROM symbols WHERE file = 'src/status.rs' ORDER BY line_start")
         .unwrap()
@@ -46,16 +66,7 @@ fn values_get_their_own_edges_and_steal_none() {
     let expected = [("Status", "Type"), ("Ok", "Variant"), ("File", "Variant"), ("LIMIT", "Constant"), ("make", "Function")];
     assert_eq!(kinds, expected.map(|(n, k)| (n.to_string(), k.to_string())));
 
-    let edges: Vec<String> = conn
-        .prepare(
-            "SELECT e.file || ': ' || f.name || ' ' || e.kind || ' ' || t.name FROM edges e
-             JOIN symbols f ON f.id = e.from_id JOIN symbols t ON t.id = e.to_id ORDER BY 1",
-        )
-        .unwrap()
-        .query_map([], |r| r.get(0))
-        .unwrap()
-        .map(Result::unwrap)
-        .collect();
+    let edges = edges(&conn);
     assert!(edges.contains(&"src/status.rs: make calls File".to_string()), "{edges:?}");
     assert!(edges.contains(&"src/api.rs: load imports LIMIT".to_string()), "{edges:?}");
     assert!(!edges.iter().any(|e| e.ends_with(" Ok") || e.ends_with("imports File")), "{edges:?}");
@@ -63,17 +74,9 @@ fn values_get_their_own_edges_and_steal_none() {
 
 #[test]
 fn an_unresolved_import_never_lands_on_a_constant_of_another_language() {
-    let dir = tempfile::tempdir().unwrap();
-    let project = dir.path().join("proj");
-    std::fs::create_dir_all(project.join("app")).unwrap();
-    std::fs::write(project.join("app/guard.rb"), "class Guard\n  Check = Struct.new(:ok)\nend\n").unwrap();
-    std::fs::write(project.join("app/icon.ts"), "import { Check } from '@ui/icons';\n\nexport function icon() {\n  return Check;\n}\n").unwrap();
-    let db = dir.path().join("graph.db");
-    let cache = dir.path().join("cache");
-    let mut builder = GraphBuilder::new(db.to_str().unwrap(), cache.to_str().unwrap());
-    builder.build(project.to_str().unwrap(), &BuildOptions { full: true, ..Default::default() });
-
-    let conn = rusqlite::Connection::open(&db).unwrap();
-    let imports: i64 = conn.query_row("SELECT count(*) FROM edges WHERE kind = 'imports'", [], |r| r.get(0)).unwrap();
-    assert_eq!(imports, 0);
+    let guard = "class Guard\n  Check = Struct.new(:ok)\nend\n";
+    let icon = "import { Check } from '@ui/icons';\n\nexport function icon() {\n  return Check;\n}\n";
+    let (_dir, conn) = build(&[("app/guard.rb", guard), ("app/icon.ts", icon)]);
+    let edges = edges(&conn);
+    assert!(!edges.iter().any(|e| e.ends_with(" Check")), "{edges:?}");
 }
