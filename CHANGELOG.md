@@ -5,6 +5,8 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ## [Unreleased]
 
+## [0.3.24] - 2026-12-06
+
 ### Added
 - Ruby constants (`TAG_TILVEST = ...`, `Point = Struct.new(...)`, a heredoc to its end) are symbols of kind `Constant`, and a memory fact naming one (`Customer::TAG_TILVEST`) is anchored on its definition instead of being listed as citing code not found.
 
