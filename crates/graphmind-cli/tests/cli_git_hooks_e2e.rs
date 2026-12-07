@@ -46,6 +46,16 @@ fn pre_push_never_fails_the_push() {
 
     // Run as husky does (`sh -e`) from a checkout graphmind doesn't know, where diff-impact fails.
     let unknown = new_repo(&env, "unknown");
+    let fails_here = Command::new(&env.binary)
+        .arg("diff-impact")
+        .current_dir(&unknown)
+        .env("HOME", env.home.path())
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env("GRAPHMIND_SKIP_NOTICES", "1")
+        .output()
+        .unwrap();
+    assert!(!fails_here.status.success(), "the scenario needs diff-impact to fail in an unknown checkout");
+
     let out = Command::new("sh")
         .arg("-e")
         .arg(repo.join(".git/hooks/pre-push"))
