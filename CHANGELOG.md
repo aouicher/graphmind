@@ -5,6 +5,8 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ## [Unreleased]
 
+## [0.3.26] - 2026-12-07
+
 ### Fixed
 - The Linux CLI binary runs on Ubuntu 22.04 and 24.04 LTS again; releases since 0.3.8 required glibc 2.43. The release now builds on Ubuntu 22.04 and fails if the binary needs a newer glibc than 2.35.
 
