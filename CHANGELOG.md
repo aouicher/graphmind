@@ -5,6 +5,14 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ## [Unreleased]
 
+## [0.3.25] - 2026-12-07
+
+### Fixed
+- The pre-push hook no longer blocks a push when `graphmind diff-impact` fails, for example in a checkout graphmind doesn't know (a scratch `git worktree`). Hook runners that run hooks with `sh -e`, such as husky, refused the push. The output is informational only.
+
+### Upgrading
+- Hooks installed by earlier versions are fixed in place by `graphmind update` or `graphmind setup`; only the old `diff-impact` line changes, so lines you added to the hook are kept.
+
 ## [0.3.24] - 2026-12-06
 
 ### Added
