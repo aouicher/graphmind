@@ -38,6 +38,38 @@ fn installs_all_hooks_into_the_git_dir() {
 }
 
 #[test]
+fn pre_push_never_fails_the_push() {
+    let env = CliTestEnv::new();
+    let repo = new_repo(&env, "pushy");
+    env.run_ok(&["register", repo.to_str().unwrap(), "--slug", "pushy"]);
+    env.run_ok(&["install", "hook-git", "pushy"]);
+
+    // Run as husky does (`sh -e`) from a checkout graphmind doesn't know, where diff-impact fails.
+    let unknown = new_repo(&env, "unknown");
+    let fails_here = Command::new(&env.binary)
+        .arg("diff-impact")
+        .current_dir(&unknown)
+        .env("HOME", env.home.path())
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env("GRAPHMIND_SKIP_NOTICES", "1")
+        .output()
+        .unwrap();
+    assert!(!fails_here.status.success(), "the scenario needs diff-impact to fail in an unknown checkout");
+
+    let out = Command::new("sh")
+        .arg("-e")
+        .arg(repo.join(".git/hooks/pre-push"))
+        .current_dir(&unknown)
+        .env("PATH", format!("{}:/usr/bin:/bin", env.binary.parent().unwrap().display()))
+        .env("HOME", env.home.path())
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env("GRAPHMIND_SKIP_NOTICES", "1")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "pre-push failed: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
 fn husky_repo_gets_instructions_not_edits() {
     let env = CliTestEnv::new();
     let repo = new_repo(&env, "husky");
@@ -154,6 +186,8 @@ fn setup_completes_hooks_installed_by_an_older_version() {
         let body = std::fs::read_to_string(hooks.join(name)).unwrap_or_default();
         assert!(body.contains("graphmind"), "{name} should be added");
     }
+    let pre_push = std::fs::read_to_string(hooks.join("pre-push")).unwrap();
+    assert!(pre_push.contains("graphmind diff-impact 2>/dev/null || true"), "pre-push not upgraded: {pre_push}");
     for name in HOOK_NAMES {
         assert!(!never.join(".git/hooks").join(name).exists(), "{name} must not be installed unasked");
     }

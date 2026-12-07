@@ -13,7 +13,7 @@ export PATH="$HOME/.graphmind/bin:$HOME/.local/bin:/usr/local/bin:$PATH"
 graphmind build 2>/dev/null &
 "#;
 
-const PRE_PUSH_HOOK: &str = "#!/bin/sh\n# graphmind: diff-impact\nexport PATH=\"$HOME/.graphmind/bin:$HOME/.local/bin:/usr/local/bin:$PATH\"\necho \"\"\necho \"  graphmind diff-impact:\"\ngraphmind diff-impact 2>/dev/null\necho \"\"\n";
+const PRE_PUSH_HOOK: &str = "#!/bin/sh\n# graphmind: diff-impact\nexport PATH=\"$HOME/.graphmind/bin:$HOME/.local/bin:/usr/local/bin:$PATH\"\necho \"\"\necho \"  graphmind diff-impact:\"\ngraphmind diff-impact 2>/dev/null || true\necho \"\"\n";
 
 // After `git pull` / `git merge`: files changed without a commit of ours.
 const POST_MERGE_HOOK: &str = r#"#!/bin/sh
@@ -30,6 +30,26 @@ export PATH="$HOME/.graphmind/bin:$HOME/.local/bin:/usr/local/bin:$PATH"
 
 graphmind build 2>/dev/null &
 "#;
+
+/// The pre-push line graphmind installed before it learned never to fail a push: husky runs hooks
+/// with `sh -e`, so a failing `diff-impact` (a checkout graphmind doesn't know) blocked the push.
+const OLD_PRE_PUSH_LINE: &str = "graphmind diff-impact 2>/dev/null";
+const PRE_PUSH_LINE: &str = "graphmind diff-impact 2>/dev/null || true";
+
+/// The pre-push hook `existing` with the old line made non-blocking, or `None` for any other hook
+/// or a pre-push that has no such line. Only that line changes, so a hook that also holds
+/// someone's own lines keeps them.
+fn upgrade_pre_push(name: &str, existing: &str) -> Option<String> {
+    if name != "pre-push" {
+        return None;
+    }
+    let out = existing
+        .split('\n')
+        .map(|l| if l.trim_end() == OLD_PRE_PUSH_LINE { PRE_PUSH_LINE } else { l })
+        .collect::<Vec<_>>()
+        .join("\n");
+    (out != existing).then_some(out)
+}
 
 /// The hook scripts graphmind installs, in install order.
 const HOOKS: [(&str, &str); 5] = [
@@ -127,17 +147,20 @@ fn install_hook(hooks_dir: &Path, name: &str, content: &str) -> HookWrite {
 
     // The new content, and the hook already there: an outdated graphmind hook (`Some(true)`) or
     // someone's own (`Some(false)`).
+    let mut note = "removed outdated patterns";
     let (new_content, previous) = match fs::read_to_string(&hook_path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (content.to_string(), None),
         Err(e) => return left_unchanged(format!("can't read {} ({e}); left unchanged", hook_path.display())),
         Ok(existing) if existing.contains("graphmind") => {
-            let is_outdated = existing.contains("memory add \"[commit]")
-                || existing.contains("memory add '[commit]");
-            if !is_outdated {
+            if let Some(upgraded) = upgrade_pre_push(name, &existing) {
+                note = "no longer blocks a push";
+                (upgraded, Some(true))
+            } else if existing.contains("memory add \"[commit]") || existing.contains("memory add '[commit]") {
+                (content.to_string(), Some(true))
+            } else {
                 println!("  {}: already installed", name.dimmed());
                 return HookWrite::AlreadyInstalled;
             }
-            (content.to_string(), Some(true))
         }
         Ok(existing) => {
             let stripped: String = content
@@ -157,7 +180,7 @@ fn install_hook(hooks_dir: &Path, name: &str, content: &str) -> HookWrite {
         return left_unchanged(format!("failed to write {} ({e}); left unchanged", hook_path.display()));
     }
     if previous == Some(true) {
-        println!("  {}: updated (removed outdated patterns)", name.dimmed());
+        println!("  {}: updated ({note})", name.dimmed());
     }
 
     #[cfg(unix)]
@@ -194,7 +217,8 @@ pub fn refresh_installed() -> HooksRefresh {
         }
         let mut added = false;
         for (name, content) in HOOKS {
-            if ours(name) {
+            let body = fs::read_to_string(dir.join(name)).unwrap_or_default();
+            if body.contains("graphmind") && upgrade_pre_push(name, &body).is_none() {
                 continue;
             }
             match install_hook(&dir, name, content) {
@@ -344,5 +368,30 @@ pub fn uninstall(slug: Option<&str>) {
         );
     } else {
         println!("{}", "No graphmind hooks found.".dimmed());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_old_pre_push_line_is_made_non_blocking_and_other_lines_are_kept() {
+        let old = "#!/bin/sh\nmine\ngraphmind diff-impact 2>/dev/null\nmore\n";
+        let upgraded = upgrade_pre_push("pre-push", old).unwrap();
+        assert_eq!(upgraded, "#!/bin/sh\nmine\ngraphmind diff-impact 2>/dev/null || true\nmore\n");
+        assert_eq!(upgrade_pre_push("pre-push", "graphmind diff-impact 2>/dev/null").unwrap(), PRE_PUSH_LINE);
+    }
+
+    #[test]
+    fn upgrading_is_idempotent_and_the_current_hook_needs_none() {
+        assert!(upgrade_pre_push("pre-push", PRE_PUSH_HOOK).is_none());
+        let once = upgrade_pre_push("pre-push", "graphmind diff-impact 2>/dev/null\n").unwrap();
+        assert!(upgrade_pre_push("pre-push", &once).is_none());
+    }
+
+    #[test]
+    fn only_the_pre_push_hook_is_upgraded() {
+        assert!(upgrade_pre_push("post-commit", "graphmind diff-impact 2>/dev/null\n").is_none());
     }
 }
