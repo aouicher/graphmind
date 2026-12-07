@@ -5,6 +5,9 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ## [Unreleased]
 
+### Fixed
+- The Linux CLI binary runs on Ubuntu 24.04 LTS and 22.04 again. Releases since 0.3.8 required glibc 2.43 because they were built on the newest runner image. The release now builds on Ubuntu 22.04 (glibc 2.35) and fails if the binary needs a newer glibc. Until the next release, `graphmind update` verifies the downloaded binary starts and keeps the installed one otherwise; to recover a broken install, reinstall 0.3.7 or build from source.
+
 ## [0.3.25] - 2026-12-07
 
 ### Fixed
