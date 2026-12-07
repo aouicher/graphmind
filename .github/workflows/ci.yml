@@ -242,8 +242,8 @@ jobs:
           - os: macos-latest
             target: x86_64-apple-darwin
             binary: graphmind-x86_64-apple-darwin
-          # Oldest supported LTS runner: the binary links the runner's glibc, and glibc is
-          # backward compatible, so one build runs on 22.04, 24.04 and newer (issue #257).
+          # Keep old: the binary needs the build runner's glibc (2.35 on 22.04).
+          # Bumping this means updating MAX in "Check glibc floor".
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             binary: graphmind-x86_64-unknown-linux-gnu
@@ -281,16 +281,12 @@ jobs:
         run: cargo build --release --target ${{ matrix.target }} -p graphmind-cli
       - name: Check glibc floor (linux)
         if: runner.os == 'Linux'
-        env:
-          MAX_GLIBC: "2.35"
+        shell: bash
         run: |
-          BIN=target/${{ matrix.target }}/release/graphmind
-          HIGHEST=$(objdump -T "$BIN" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1)
-          echo "Highest GLIBC symbol: $HIGHEST (max allowed $MAX_GLIBC)"
-          if [ "$(printf '%s\n%s\n' "$HIGHEST" "$MAX_GLIBC" | sort -V | tail -1)" != "$MAX_GLIBC" ]; then
-            echo "Binary needs GLIBC_$HIGHEST, newer than the GLIBC_$MAX_GLIBC floor." >&2
-            exit 1
-          fi
+          MAX=GLIBC_2.35
+          HIGHEST=$(objdump -T target/${{ matrix.target }}/release/graphmind | grep -o 'GLIBC_[0-9.]*' | sort -V | tail -1)
+          echo "Highest symbol: $HIGHEST (max $MAX)"
+          printf '%s\n' "$HIGHEST" "$MAX" | sort -VC || { echo "Binary needs $HIGHEST, above the $MAX floor." >&2; exit 1; }
       - name: Package binary (unix)
         if: runner.os != 'Windows'
         run: |
