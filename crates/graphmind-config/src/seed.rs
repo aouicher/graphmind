@@ -127,7 +127,9 @@ pub(crate) fn worktree_linked(project: &ProjectConfig) {
 /// own executable. For hosts whose executable *is* the graphmind CLI. Disabled by
 /// `GRAPHMIND_NO_AUTO_BUILD`.
 pub fn spawn_background_build(project: &ProjectConfig) {
-    if std::env::var_os("GRAPHMIND_NO_AUTO_BUILD").is_some() {
+    if std::env::var_os("GRAPHMIND_NO_AUTO_BUILD").is_some()
+        || crate::paths::is_temp_checkout(std::path::Path::new(&project.path))
+    {
         return;
     }
     let Ok(exe) = std::env::current_exe() else {
