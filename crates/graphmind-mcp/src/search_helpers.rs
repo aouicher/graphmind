@@ -99,6 +99,11 @@ pub(crate) fn fuse_fts_and_semantic(
     results
 }
 
+/// The engine for memory text and memory search queries; `None` when `memory.embed` is false.
+pub(crate) fn load_memory_embed_engine() -> Option<Box<dyn graphmind_embeddings::engine::EmbeddingEngine>> {
+    graphmind_embeddings::factory::memory_engine_from_config(&graphmind_config::config::load_config())
+}
+
 pub(crate) fn load_embed_engine() -> Option<Box<dyn graphmind_embeddings::engine::EmbeddingEngine>> {
     graphmind_embeddings::factory::engine_from_config(&graphmind_config::config::load_config().embedding)
 }

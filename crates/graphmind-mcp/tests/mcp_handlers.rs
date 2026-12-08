@@ -900,6 +900,37 @@ fn gm_memory_update_rejects_empty_patch() {
     assert!(ctx.text(&resp).contains("nothing to change"), "{}", ctx.text(&resp));
 }
 
+/// With `memory.embed: false`, the MCP memory tools embed nothing (no vector is written for
+/// gm_memory_add, gm_memory_update or gm_session_analyze, though the provider is up), and
+/// gm_memory_search still answers from keywords.
+#[test]
+fn memory_embed_false_keeps_memory_text_local() {
+    let ctx = setup();
+    let config_path = ctx._dir.path().join(".graphmind").join("config.json");
+    let mut config: Value = serde_json::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
+    config["embedding"] = json!({
+        "mode": "openai",
+        "openai_base_url": fake_embedding_server(),
+        "api_keys": { "openai": "test-key" }
+    });
+    config["memory"] = json!({ "embed": false });
+    std::fs::write(&config_path, config.to_string()).unwrap();
+
+    let id = add_memory(&ctx, "deploys run from a clean checkout of main");
+    let resp = ctx.dispatch("gm_memory_update", json!({ "id": id, "content": "deploys run from a clean checkout of main only" }));
+    assert!(!ctx.is_error(&resp), "update failed: {}", ctx.text(&resp));
+    let resp = ctx.dispatch("gm_session_analyze", json!({ "facts": [{ "content": "queue workers retry three times", "type": "pattern" }] }));
+    assert!(!ctx.is_error(&resp), "session analyze failed: {}", ctx.text(&resp));
+
+    let db = ctx._dir.path().join(".graphmind").join("memory").join("memory_embeddings.db");
+    let rows = if db.exists() { graphmind_embeddings::store::EmbeddingStore::open(&db).unwrap().all().unwrap().len() } else { 0 };
+    assert_eq!(rows, 0, "no memory vector may be written with memory.embed false");
+
+    let resp = ctx.dispatch("gm_memory_search", json!({ "query": "clean checkout" }));
+    assert!(!ctx.is_error(&resp), "search failed: {}", ctx.text(&resp));
+    assert!(ctx.text(&resp).contains("clean checkout of main only"), "keyword search still finds it: {}", ctx.text(&resp));
+}
+
 #[test]
 fn gm_memory_update_unknown_id_is_an_error() {
     let ctx = setup();
