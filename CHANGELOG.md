@@ -5,6 +5,19 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ## [Unreleased]
 
+### Fixed
+
+- **`graphmind memory add` now embeds the new entry**, as `gm_memory_add` and `memory update` already did. Entries saved from the CLI used to have no vector, so `gm_memory_search` found them by keywords only.
+- **`memory delete` and consolidate (`memory clean`, `memory consolidate`, `memory list --clean` and the daily background clean) now delete the vectors of the entries they remove.** Before, `memory_embeddings.db` kept those vectors, and the deleted entries' text with them.
+
+### Added
+
+- **`graphmind memory reindex`** embeds entries that have no vector or a stale one, deletes vectors whose entry is gone or whose text was emptied, then compacts the file (`VACUUM` and a WAL checkpoint), so deleted text doesn't stay readable in its free pages. `--dry-run` only counts; `--all` re-embeds every entry, for example after changing the embedding model. It prints counts only, never entry text, and exits 1 when an embedding failed.
+
+### Upgrading
+
+Run `graphmind memory reindex --dry-run` to see how many entries have no vector, then `graphmind memory reindex` to embed them. It sends those entries' text to your embedding provider, as saving them through the MCP tools does.
+
 ## [0.3.26] - 2026-12-07
 
 ### Fixed

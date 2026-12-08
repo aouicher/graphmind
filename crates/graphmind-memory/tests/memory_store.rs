@@ -887,3 +887,43 @@ fn anchors_round_trip_through_the_store_file() {
     let read = MemoryStore::new(&memory_dir).get("a1b2c3d4", Some("proj")).unwrap();
     assert_eq!(read.anchors, entry.anchors);
 }
+
+/// Consolidate names the entries it removed (so callers can drop their vectors): on a dry run the
+/// ones it would remove, and never an entry it keeps.
+#[test]
+fn consolidate_reports_removed_ids() {
+    let (store, _dir) = make_store();
+    let keep = store.add("deploys go out from a clean checkout of main", AddOptions::default()).unwrap();
+    let noise = store.add("[commit] abc123 fix typo", AddOptions::default()).unwrap();
+    store.add("queue workers retry three times with backoff", AddOptions::default()).unwrap();
+    store.add("queue workers retry three times with backoff", AddOptions::default()).unwrap();
+
+    let dry = consolidate(&store, None, &Policy { promote_after: None, dry_run: true });
+    assert_eq!(dry.removed.len(), 2, "{dry:?}");
+    assert_eq!(store.list(None).len(), 4, "a dry run removes nothing");
+
+    let report = consolidate(&store, None, &Policy { promote_after: None, dry_run: false });
+    assert_eq!((report.commits, report.duplicates), (1, 1));
+    assert_eq!(report.removed.len(), 2);
+    assert!(report.removed.contains(&noise.id));
+    assert!(!report.removed.contains(&keep.id));
+    let left: Vec<String> = store.list(None).into_iter().map(|e| e.id).collect();
+    assert!(report.removed.iter().all(|id| !left.contains(id)), "removed ids are gone from the file");
+}
+
+/// `all_entries` reads the global file and every project's, and says when it couldn't read all.
+#[test]
+fn all_entries_covers_every_file_and_flags_unparsed_lines() {
+    let (store, _dir) = make_store();
+    store.add("global fact", AddOptions::default()).unwrap();
+    store.add("project fact", AddOptions { project: Some("proj".into()), ..AddOptions::default() }).unwrap();
+    let (entries, complete) = store.all_entries();
+    assert_eq!(entries.len(), 2);
+    assert!(complete);
+
+    let path = store.project_path("other").unwrap();
+    std::fs::write(&path, "not json\n").unwrap();
+    let (entries, complete) = store.all_entries();
+    assert_eq!(entries.len(), 2);
+    assert!(!complete, "a line this version can't parse makes the read incomplete");
+}
