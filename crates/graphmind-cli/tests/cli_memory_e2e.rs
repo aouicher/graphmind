@@ -210,3 +210,22 @@ fn memory_update_tags_and_priority_flags() {
     env.run_ok(&["memory", "update", &id, "--no-priority"]);
     assert_eq!(global_entry(&env, content)["priority"], serde_json::json!(false));
 }
+
+/// `memory update --content` with empty or whitespace-only text fails and leaves the entry as
+/// it was: a quoting slip or an empty variable would otherwise blank the text and keep the tags.
+#[test]
+fn memory_update_refuses_empty_content() {
+    let env = CliTestEnv::new();
+    let content = "a fact that must keep its text";
+    env.run_ok(&["memory", "add", content, "--global", "--tags", "keep"]);
+    let id = global_entry(&env, content)["id"].as_str().unwrap().to_string();
+
+    for blank in ["", "   ", "\n\t"] {
+        let out = env.run(&["memory", "update", &id, "--content", blank]);
+        assert!(!out.status.success(), "blank content {blank:?} must fail");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("the new content is empty"), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+    let entry = global_entry(&env, content);
+    assert_eq!(entry["content"], content);
+    assert_eq!(entry["tags"], serde_json::json!(["keep"]));
+}
