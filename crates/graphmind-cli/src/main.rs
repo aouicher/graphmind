@@ -59,6 +59,9 @@ enum Commands {
     /// Print the slug of the registered project containing the current directory (exit 1 if none).
     /// Fast: reads config only, no notices, no database. Used by the Claude Code hooks.
     Which,
+    /// Print the global settings as JSON (embedding mode and endpoint, memory settings, project
+    /// paths), never the API keys. Read-only, for checks that shouldn't open config.json.
+    Config,
     /// Build the code graph
     Build {
         #[command(flatten)]
@@ -564,7 +567,7 @@ enum Background {
 fn runs_without_background(command: &Commands) -> bool {
     match command {
         // Manage setup themselves, or must stay fast and silent.
-        Commands::Setup | Commands::Mcp | Commands::Update { .. } | Commands::Which => true,
+        Commands::Setup | Commands::Mcp | Commands::Update { .. } | Commands::Which | Commands::Config => true,
         // Memory upkeep resolves the current directory's project, which would register the
         // worktree this command opts out.
         Commands::LinkWorktrees { .. } => true,
@@ -640,6 +643,7 @@ fn main() {
         Commands::Which => {
             commands::register::which();
         }
+        Commands::Config => commands::config::run(),
         Commands::Build {
             project,
             all,

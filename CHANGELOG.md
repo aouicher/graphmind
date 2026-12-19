@@ -5,6 +5,9 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ## [Unreleased]
 
+### Added
+- `graphmind config` prints the settings scripts and health checks need, as JSON in `~/.graphmind/config.json`'s own layout: the embedding mode, model and endpoint (scheme, host and port only), the memory settings and each project's path. It never prints the API keys, so a check can read the settings without opening the file that holds them. A config that can't be read exits 1.
+
 ## [0.3.26] - 2026-12-07
 
 ### Fixed
