@@ -98,3 +98,38 @@ fn empty_config_reads_as_defaults_and_saves() {
         assert!(std::fs::read_to_string(&path).unwrap().contains("generated"), "{raw:?}");
     }
 }
+
+/// `graphmind config` prints the settings checks read, laid out as in config.json, and never the
+/// API keys or an endpoint's credentials; it writes nothing, and a broken config exits 1.
+#[test]
+fn config_command_prints_settings_without_secrets() {
+    let env = CliTestEnv::new();
+    let fixture = env.fixture_path();
+    env.run_ok(&["register", fixture.to_str().unwrap(), "--slug", "shown"]);
+    let path = config_path(&env);
+    let mut cfg: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    cfg["embedding"] = serde_json::json!({
+        "mode": "openai",
+        "openai_base_url": "http://user:pw@localhost:11434/v1",
+        "api_keys": { "openai": "test-openai-key", "voyage": "test-voyage-key" }
+    });
+    cfg["memory"] = serde_json::json!({ "auto_promote_min_recalls": 0 });
+    let raw = serde_json::to_string_pretty(&cfg).unwrap();
+    std::fs::write(&path, &raw).unwrap();
+
+    let out = env.run_ok(&["config"]);
+    for secret in ["test-openai-key", "test-voyage-key", "user:pw", "api_keys"] {
+        assert!(!out.contains(secret), "{secret} printed: {out}");
+    }
+    let v: serde_json::Value = serde_json::from_str(&out).expect("JSON");
+    assert_eq!(v["embedding"]["mode"], "openai");
+    assert_eq!(v["embedding"]["openai_base_url"], "http://localhost:11434/");
+    assert_eq!(v["memory"]["auto_promote_min_recalls"], 0);
+    assert!(v["projects"]["shown"]["path"].as_str().is_some(), "{out}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), raw, "config must not write");
+
+    std::fs::write(&path, "{ broken").unwrap();
+    let o = env.run(&["config"]);
+    assert_eq!(o.status.code(), Some(1), "broken config: {o:?}");
+}

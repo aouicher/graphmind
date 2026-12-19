@@ -2,6 +2,7 @@ pub mod auth;
 pub mod build;
 pub mod claude_hook;
 pub mod clean;
+pub mod config;
 pub mod cross;
 pub mod diff_impact;
 pub mod exclude;
