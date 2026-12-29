@@ -339,6 +339,31 @@ fn hooks_are_not_outdated_while_settings_json_cannot_be_read() {
     });
 }
 
+/// Earlier versions wrote graphmind's entries with their keys sorted; that alone needs no setup.
+#[test]
+fn hooks_are_not_outdated_by_another_key_order() {
+    with_home(|home| {
+        install_hook().unwrap();
+        let settings = home.join(".claude/settings.json");
+        let mut value: serde_json::Value = serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();
+        value.sort_all_objects();
+        fs::write(&settings, value.to_string()).unwrap();
+        assert!(!installed_hooks_outdated());
+    });
+}
+
+#[test]
+fn setup_keeps_the_key_order_of_settings_json() {
+    let env = CliTestEnv::new();
+    let path = claude_dir(&env).join("settings.json");
+    fs::create_dir_all(claude_dir(&env)).unwrap();
+    fs::write(&path, r#"{"zeta": 1, "model": "x", "hooks": {}, "alpha": [1, 2]}"#).unwrap();
+    setup(&env);
+    let settings: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let keys: Vec<_> = settings.as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["zeta", "model", "hooks", "alpha"]);
+}
+
 // ---------------------------------------------------------------------------
 // Git hooks
 // ---------------------------------------------------------------------------

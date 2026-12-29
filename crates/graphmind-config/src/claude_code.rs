@@ -140,7 +140,7 @@ pub fn sync_claude_code_projects(bin: &str, add_missing: bool, on_cli_fallback: 
             // An empty `mcpServers` goes too; the project's other settings stay.
             let project_entry = servers[..servers.len() - 1].iter().try_fold(&mut config, |value, k| value.get_mut(k.as_str()));
             if let (true, Some(entry)) = (emptied, project_entry.and_then(Value::as_object_mut)) {
-                entry.remove("mcpServers");
+                entry.shift_remove("mcpServers");
             }
             sync.moved.push(project.clone());
             moved_to.insert(key.clone());

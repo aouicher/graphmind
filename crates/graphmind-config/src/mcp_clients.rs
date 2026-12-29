@@ -486,7 +486,7 @@ pub(crate) fn is_current(existing: &Value, wanted: &Value) -> bool {
     let mut existing = existing.clone();
     if let Some(entry) = existing.as_object_mut() {
         if entry.get("env").and_then(Value::as_object).is_some_and(Map::is_empty) {
-            entry.remove("env");
+            entry.shift_remove("env");
         }
     }
     existing == *wanted

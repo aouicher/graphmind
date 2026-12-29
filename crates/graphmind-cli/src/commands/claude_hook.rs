@@ -600,13 +600,20 @@ fn fingerprint_of(hooks: &[Hook]) -> u64 {
 /// One registration in settings.json: (event, matcher, hook entry as JSON text).
 type Registration = (String, String, String);
 
+/// A hook entry as text with its keys sorted: the same entry in another key order is no change.
+fn canonical(hook: &serde_json::Value) -> String {
+    let mut hook = hook.clone();
+    hook.sort_all_objects();
+    hook.to_string()
+}
+
 /// The registrations this binary wants, the ones register_in_settings writes.
 fn expected_registrations(dir: &std::path::Path) -> Vec<Registration> {
     let mut out = Vec::new();
     for hook in HOOKS {
         let cmd = dir.join(hook.file).to_string_lossy().into_owned();
         for &matcher in hook.matchers {
-            out.push((hook.event.to_string(), matcher.to_string(), hook_entry(&cmd, hook.timeout).to_string()));
+            out.push((hook.event.to_string(), matcher.to_string(), canonical(&hook_entry(&cmd, hook.timeout))));
         }
     }
     out.sort();
@@ -624,7 +631,7 @@ fn installed_registrations(settings: &serde_json::Value) -> Vec<Registration> {
             let matcher = entry.get("matcher").and_then(|m| m.as_str()).unwrap_or_default();
             for hook in entry.get("hooks").and_then(|h| h.as_array()).into_iter().flatten() {
                 if is_graphmind_hook(hook) {
-                    out.push((event.clone(), matcher.to_string(), hook.to_string()));
+                    out.push((event.clone(), matcher.to_string(), canonical(hook)));
                 }
             }
         }
