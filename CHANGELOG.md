@@ -5,6 +5,10 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ## [Unreleased]
 
+### Fixed
+
+- **`graphmind setup` rewrites `~/.claude/settings.json` only when its hook entries change.** Every run used to write the whole file back, reformatted and with no backup. Now a run with nothing to change leaves it byte-identical, and a change backs it up first (`settings.json.<timestamp>.bak`), like the MCP configs.
+
 ## [0.3.26] - 2026-12-07
 
 ### Fixed
