@@ -781,6 +781,9 @@ fn register_in_settings() -> Result<(), String> {
         ConfigRead::Parsed { value, .. } => value,
         ConfigRead::Unparseable(reason) => return Err(reason),
     };
+    if installed_registrations(&settings) == expected_registrations(&hooks_dir()) {
+        return Ok(());
+    }
     let not_shaped = |what: &str| format!("{}: {what}; left unchanged", path.display());
 
     let hooks = settings
@@ -834,13 +837,10 @@ fn unregister_from_settings() -> Result<(), String> {
     write_settings(&path, &settings)
 }
 
-/// Write settings.json atomically, so a crash or a concurrent writer never leaves Claude Code
-/// with a truncated settings file, and a dotfile-managed symlink stays a link.
+/// Back up settings.json, then write it atomically, so a crash or a concurrent writer never
+/// leaves Claude Code with a truncated settings file, and a dotfile-managed symlink stays a link.
 fn write_settings(path: &std::path::Path, settings: &serde_json::Value) -> Result<(), String> {
-    let output = serde_json::to_string_pretty(settings)
-        .map_err(|e| format!("can't serialize {} ({e}); left unchanged", path.display()))?;
-    graphmind_config::write_atomic(path, output.as_bytes())
-        .map_err(|e| format!("failed to write {} ({e}); left unchanged", path.display()))
+    graphmind_config::mcp_clients::write_config(path, settings)
 }
 
 #[cfg(test)]
@@ -882,7 +882,7 @@ mod settings_tests {
         assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "link replaced by a file");
         assert_eq!(serde_json::from_str::<serde_json::Value>(&fs::read_to_string(&target).unwrap()).unwrap(), json!({"a": 1}));
         let entries = fs::read_dir(dir.path()).unwrap().count();
-        assert_eq!(entries, 2, "temp file left behind");
+        assert_eq!(entries, 3, "link, target and one backup, no temp file");
     }
 
     #[test]

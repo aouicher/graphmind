@@ -1,7 +1,8 @@
 //! `graphmind setup`, `install hook-claude` and `uninstall` never rewrite a settings.json, a shell
 //! profile or a git hook they can't read: the file stays byte-identical and the output names it.
 //! An existing profile or hook is backed up before it changes, and isn't changed when that backup
-//! fails; backups never replace each other. The setup summary says what each step did, and only
+//! fails; backups never replace each other. settings.json is rewritten only when graphmind's hook
+//! entries change. The setup summary says what each step did, and only
 //! what setup failed to do (not what the person set up themselves) makes it "Setup finished".
 //! Every command runs the graphmind binary with a temp HOME and a PATH holding only the system
 //! directories.
@@ -431,4 +432,57 @@ fn a_hand_made_claude_code_entry_does_not_fail_setup() {
     assert!(summary.contains(&format!("graphmind entry left as you set it in {key}")), "{summary}");
     assert!(!summary.contains("Claude Code (per project)"), "{summary}");
     assert!(out.contains("Setup complete") && !out.contains("Setup finished"), "{out}");
+}
+
+const HAND_WRITTEN_SETTINGS: &str = r#"{"zeta": 1, "model": "x",
+  "hooks": {"Stop": [{"matcher": "*", "hooks": [{"type": "command", "command": "/bin/true"}]}]},
+  "alpha": [1, 2]}"#;
+
+/// The settings.json of a home whose hand-written one went through `graphmind setup`.
+fn settings_after_setup(env: &CliTestEnv) -> PathBuf {
+    let path = claude_dir(env).join("settings.json");
+    fs::create_dir_all(claude_dir(env)).unwrap();
+    fs::write(&path, HAND_WRITTEN_SETTINGS).unwrap();
+    setup(env);
+    path
+}
+
+fn read_json(path: &Path) -> serde_json::Value {
+    serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+}
+
+#[test]
+fn setup_backs_settings_json_up_before_changing_it() {
+    let env = CliTestEnv::new();
+    let path = settings_after_setup(&env);
+    assert_ne!(fs::read_to_string(&path).unwrap(), HAND_WRITTEN_SETTINGS);
+    assert_eq!(backups(&path), [HAND_WRITTEN_SETTINGS.as_bytes()]);
+}
+
+/// Another tool's hook after graphmind's, or graphmind's entry in another key order, is no change.
+#[test]
+fn setup_with_nothing_to_change_leaves_settings_json_byte_identical() {
+    let env = CliTestEnv::new();
+    let path = settings_after_setup(&env);
+    let mut settings = read_json(&path);
+    let start = settings["hooks"]["SessionStart"][0]["hooks"].as_array_mut().unwrap();
+    let (command, timeout) = (start[0]["command"].clone(), start[0]["timeout"].clone());
+    start[0] = json!({"timeout": timeout, "type": "command", "command": command});
+    start.push(json!({"type": "command", "command": "/bin/true"}));
+    let compact = settings.to_string();
+    fs::write(&path, &compact).unwrap();
+    setup(&env);
+    assert_eq!(fs::read_to_string(&path).unwrap(), compact);
+    assert_eq!(backups(&path).len(), 1, "no backup for no change");
+}
+
+#[test]
+fn setup_puts_a_lost_hook_back() {
+    let env = CliTestEnv::new();
+    let path = settings_after_setup(&env);
+    let mut settings = read_json(&path);
+    settings["hooks"].as_object_mut().unwrap().remove("SessionStart");
+    fs::write(&path, settings.to_string()).unwrap();
+    setup(&env);
+    assert!(fs::read_to_string(&path).unwrap().contains("graphmind-session.sh"));
 }
