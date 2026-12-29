@@ -5,6 +5,10 @@ Releases before 0.3.0: see [GitHub releases](https://github.com/aouicher/graphmi
 
 ## [Unreleased]
 
+### Fixed
+
+- **Setup keeps the key order of the JSON files it edits.** A changed `settings.json`, `~/.claude.json` or other MCP config came back with its keys sorted. The key order of graphmind's own JSON output follows the code now instead of the alphabet.
+
 ## [0.3.26] - 2026-12-07
 
 ### Fixed

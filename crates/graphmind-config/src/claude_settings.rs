@@ -83,11 +83,11 @@ fn remove_settings_mcp_entry(config: &mut Value) -> bool {
     let Some(servers) = root.get_mut("mcpServers").and_then(Value::as_object_mut) else {
         return false;
     };
-    if servers.remove("graphmind").is_none() {
+    if servers.shift_remove("graphmind").is_none() {
         return false;
     }
     if servers.is_empty() {
-        root.remove("mcpServers");
+        root.shift_remove("mcpServers");
     }
     true
 }
@@ -124,7 +124,7 @@ fn repair_claude_settings_path(config: &mut Value, graphmind_bin_dir: &str) -> P
     ];
 
     let outcome = if kept.iter().all(|seg| SYSTEM_DIRS.contains(seg)) {
-        env.remove("PATH");
+        env.shift_remove("PATH");
         PathRepair::KeyRemoved
     } else {
         let joined = kept.join(":");
@@ -133,7 +133,7 @@ fn repair_claude_settings_path(config: &mut Value, graphmind_bin_dir: &str) -> P
     };
 
     if env.is_empty() {
-        config.as_object_mut().unwrap().remove("env");
+        config.as_object_mut().unwrap().shift_remove("env");
     }
     outcome
 }
